@@ -111,7 +111,8 @@ fun DeviceForm(s: DeviceSettings, onChange: (DeviceSettings) -> Unit, state: Con
             val listenOptions = listOf("127.0.0.1", "0.0.0.0", GraphicsSettings.SOCKET, "none")
             Choice("Listen", (listenOptions + s.listen).distinct(), s.listen, { onChange(s.copy(listen = it)) },
                 labels = { when (it) {
-                    "127.0.0.1" -> "Localhost only"; "0.0.0.0" -> "All interfaces"; GraphicsSettings.SOCKET -> "UNIX socket"; "none" -> "None"; else -> it
+                    "127.0.0.1" -> "Localhost only"; "0.0.0.0" -> "All interfaces"; GraphicsSettings.SOCKET -> "UNIX socket"; "none" -> "None"
+                    else -> if (it.startsWith(GraphicsSettings.NETWORK)) "Virtual network ${it.removePrefix(GraphicsSettings.NETWORK)}" else it
                 } })
             if (s.listen != "none" && s.listen != GraphicsSettings.SOCKET) {
                 CheckRow("Automatic port", s.autoport, { onChange(s.copy(autoport = it)) })
