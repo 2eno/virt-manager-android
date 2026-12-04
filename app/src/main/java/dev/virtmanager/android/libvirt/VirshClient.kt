@@ -387,11 +387,43 @@ class VirshClient(
     enum class SnapshotKind { INTERNAL, EXTERNAL, DISKS_ONLY }
 
     /**
-     * Takes a snapshot like virt-manager: internal (inside the qcow2 images) where libvirt
+     * EN: Thrown by [createSnapshot] instead of taking an external snapshot that could not be
+     * reverted safely. Nothing has been created on the host when it is thrown.
+     *
+     * FR : Levée par [createSnapshot] au lieu de prendre un snapshot externe qui ne pourrait pas
+     * être rétabli sans risque. Rien n'a été créé sur l'hôte quand elle est levée.
+     *
+     * @property disks EN: targets of the writable disks the snapshot would have left out (vdb,
+     *   sdc...); empty when the refusal is due to the host's libvirt (too old, or not checkable).
+     *   FR : cibles des disques inscriptibles que le snapshot aurait laissés de côté (vdb,
+     *   sdc...) ; vide quand le refus tient à la libvirt de l'hôte (trop ancienne, ou impossible
+     *   à vérifier).
+     */
+    class SnapshotRefusedException(message: String, val disks: List<String> = emptyList()) : Exception(message)
+
+    /**
+     * EN: Takes a snapshot like virt-manager: internal (inside the qcow2 images) where libvirt
      * allows it, else external. Internal ones are impossible for running UEFI VMs whose NVRAM
      * isn't qcow2, which is libvirt's default; then the disks get overlay files and the memory
      * goes to a file next to the first disk. A VM with passed-through PCI devices (VFIO) can't
      * have its memory saved at all, so it gets the disks only, as after a power cut.
+     * An external snapshot is only taken if the host's libvirt can revert it (9.9.0 or later)
+     * and every writable disk can be part of it (see [externalSnapshotArgs]).
+     *
+     * FR : Prend un snapshot comme virt-manager : interne (dans les images qcow2) quand libvirt
+     * l'accepte, sinon externe. Les snapshots internes sont impossibles pour une VM UEFI en
+     * marche dont la NVRAM n'est pas en qcow2, ce qui est le réglage par défaut de libvirt ; les
+     * disques reçoivent alors des fichiers overlay et la mémoire va dans un fichier à côté du
+     * premier disque. La mémoire d'une VM avec des périphériques PCI transmis (VFIO) ne peut pas
+     * du tout être sauvegardée : elle n'obtient que ses disques, comme après une coupure de
+     * courant. Un snapshot externe n'est pris que si la libvirt de l'hôte sait le rétablir
+     * (9.9.0 ou plus) et si chaque disque inscriptible peut en faire partie (voir
+     * [externalSnapshotArgs]).
+     *
+     * @throws SnapshotRefusedException EN: when an external snapshot is needed but couldn't be
+     *   reverted safely; nothing is created. FR : quand un snapshot externe est nécessaire mais
+     *   ne pourrait pas être rétabli sans risque ; rien n'est créé.
+     * @throws VirshException EN: when virsh fails. FR : quand virsh échoue.
      */
     suspend fun createSnapshot(name: String, snapshot: String, description: String?): SnapshotKind {
         val base = mutableListOf("snapshot-create-as", name, snapshot)
@@ -403,6 +435,17 @@ class VirshClient(
             if (!isInternalSnapshotUnsupported(e.message)) throw e
         }
         val def = Parsers.parseDomainXml(dumpXml(name))
+        // EN: libvirt creates external snapshots that it can only revert since 9.9.0, so check
+        //     before creating anything.
+        // FR : libvirt crée des snapshots externes qu'elle ne sait rétablir que depuis la 9.9.0 :
+        //      vérifier avant de créer quoi que ce soit.
+        if (!Parsers.supportsExternalSnapshots(virsh("capabilities"), def.arch)) {
+            throw SnapshotRefusedException(
+                "Snapshot not created: libvirt can't take an internal snapshot of this VM, and the host " +
+                    "doesn't report that it can revert external snapshots (<externalSnapshot/> in virsh capabilities). " +
+                    "Reverting them needs libvirt 9.9.0 or later.",
+            )
+        }
         val running = runCatching { domInfo(name).state.isActive }.getOrDefault(false)
         if (running) {
             try {
@@ -418,11 +461,43 @@ class VirshClient(
 
     // --- Snapshots helpers ---------------------------------------------------------------
 
-    /** Arguments for an external snapshot: file disks get overlays, other devices are skipped. */
+    /**
+     * EN: Arguments for an external snapshot. Hard disks given by a file path get overlay files.
+     * CD-ROMs, read-only disks and empty floppy drives are left out: the guest can't change them.
+     * Any other writable disk (LVM or ZFS block device, pool volume, network disk, LUN, floppy
+     * image) can't get an overlay here, and leaving it out would make reverting unsafe: the
+     * saved memory and the other disks would be paired with that disk's newer contents. Such a
+     * VM is refused instead.
+     *
+     * FR : Arguments d'un snapshot externe. Les disques durs désignés par un chemin de fichier
+     * reçoivent des fichiers overlay. Les CD-ROM, les disques en lecture seule et les lecteurs de disquette
+     * vides sont laissés de côté : l'invité ne peut pas les modifier. Tout autre disque
+     * inscriptible (périphérique bloc LVM ou ZFS, volume de pool, disque réseau, LUN, image de
+     * disquette) ne peut pas recevoir d'overlay ici, et l'exclure rendrait le retour au snapshot
+     * dangereux : la mémoire sauvegardée et les autres disques seraient associés au contenu plus
+     * récent de ce disque. Une telle VM est refusée.
+     *
+     * @throws SnapshotRefusedException EN: if writable disks would be left out; it lists their
+     *   targets. FR : si des disques inscriptibles devaient être laissés de côté ; elle liste
+     *   leurs cibles.
+     */
     internal fun externalSnapshotArgs(base: List<String>, def: DomainDefinition, name: String, snapshot: String, withMemory: Boolean): List<String> {
         val args = base.toMutableList()
         val disks = def.disks.filter { it.target != null }
         val withOverlay = disks.filter { it.device == "disk" && !it.readOnly && it.type == "file" && it.source != null }
+        val unchangeable = disks.filter { it.device == "cdrom" || it.readOnly || (it.device == "floppy" && it.source == null) }
+        val leftOut = disks.filter { it !in withOverlay && it !in unchangeable }
+        if (leftOut.isNotEmpty()) {
+            val which = (if (leftOut.size == 1) "disk " else "disks ") +
+                leftOut.joinToString(", ") { d -> d.target + (d.source?.let { " ($it)" } ?: "") }
+            throw SnapshotRefusedException(
+                "Snapshot not created: libvirt can't take an internal snapshot of this VM, and an external one would " +
+                    "leave out the writable $which. Only hard disks given by a file path can be part of it, not block " +
+                    "devices (LVM, ZFS), pool volumes, network disks or floppy images. Reverting to it would mix older " +
+                    "and newer disk contents.",
+                leftOut.map { it.target!! },
+            )
+        }
         if (withMemory) {
             val dir = withOverlay.firstOrNull()?.source?.substringBeforeLast('/') ?: "/var/lib/libvirt/qemu/snapshot"
             args += listOf("--memspec", "file=$dir/$name-$snapshot.mem,snapshot=external")

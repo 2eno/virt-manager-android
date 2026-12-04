@@ -223,6 +223,29 @@ object Parsers {
             )
         }
 
+    /**
+     * EN: Whether the host's libvirt can revert and delete external snapshots, memory included,
+     * for guests of [arch]: an `<externalSnapshot/>` element in the `<features>` of a matching
+     * `<guest>` of `virsh capabilities`, reported since libvirt 9.9.0
+     * (https://libvirt.org/formatcaps.html). Any guest counts when [arch] is null. Unreadable XML
+     * counts as "no", so that nothing is created on a host that can't be checked.
+     *
+     * FR : Indique si la libvirt de l'hôte sait rétablir et supprimer les snapshots externes,
+     * mémoire comprise, pour les invités de [arch] : un élément `<externalSnapshot/>` dans les
+     * `<features>` d'un `<guest>` correspondant de `virsh capabilities`, présent depuis libvirt
+     * 9.9.0 (https://libvirt.org/formatcaps.html). Tout invité compte quand [arch] est null. Un
+     * XML illisible vaut « non », pour ne rien créer sur un hôte impossible à vérifier.
+     *
+     * @param capabilitiesXml EN: output of `virsh capabilities`. FR : sortie de `virsh capabilities`.
+     * @param arch EN: the VM's architecture (x86_64...), or null if unknown.
+     *   FR : l'architecture de la VM (x86_64...), ou null si elle est inconnue.
+     */
+    fun supportsExternalSnapshots(capabilitiesXml: String, arch: String?): Boolean = runCatching {
+        parseXml(capabilitiesXml).children("guest")
+            .filter { arch == null || it.child("arch")?.attr("name") == arch }
+            .any { it.child("features")?.child("externalSnapshot") != null }
+    }.getOrDefault(false)
+
     fun parseSnapshotXml(xml: String): SnapshotFiles {
         val root = parseXml(xml)
         val memory = root.child("memory")?.takeIf { it.attr("snapshot") == "external" }?.attr("file")
