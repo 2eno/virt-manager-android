@@ -72,6 +72,19 @@ class JumpHostIntegrationTest {
         server.close()
     }
 
+    @Test fun consoleStreamNeedsNoLocalPort() = runBlocking<Unit> {
+        assumeTrue(targetPort != null && jumpPort != null && key != null)
+        // What the VNC console uses: a channel straight to the display, through the jump host.
+        val server = ServerSocket(0)
+        thread(isDaemon = true) { server.accept().use { s -> s.getOutputStream().write(s.getInputStream().read() + 1) } }
+        val ssh = chain(hop("nas", jumpPort!!), hop("kvm", targetPort!!))
+        val stream = ssh.openStream("127.0.0.1", server.localPort)
+        stream.output.write(41); stream.output.flush()
+        assertEquals(42, stream.input.read())
+        stream.close()
+        server.close()
+    }
+
     @Test fun closingTheJumpSessionTakesTheTargetDown() = runBlocking<Unit> {
         assumeTrue(targetPort != null && jumpPort != null && key != null)
         val verifier = HostKeyVerifier { _, _, _, _, _ -> true }

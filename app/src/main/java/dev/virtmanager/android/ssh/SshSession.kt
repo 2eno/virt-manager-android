@@ -1,5 +1,6 @@
 package dev.virtmanager.android.ssh
 
+import com.jcraft.jsch.ChannelDirectStreamLocal
 import com.jcraft.jsch.ChannelDirectTCPIP
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.HostKey
@@ -14,6 +15,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.concurrent.Semaphore
@@ -27,7 +29,10 @@ data class SshTarget(
     val privateKey: String?,
     val keyPassphrase: String?,
     val compression: Boolean,
-)
+) {
+    // Never print secrets, e.g. in an exception message or a log.
+    override fun toString() = "SshTarget($username@$host:$port)"
+}
 
 /** Asks the user whether to trust a host key the app has not seen before. Called on an IO thread. */
 fun interface HostKeyVerifier {
@@ -148,6 +153,34 @@ class SshSession private constructor(
         val pty = PtyChannel(channel)
         channel.connect(15_000)
         pty
+    }
+
+    /**
+     * A connection to [host]:[port] as seen from the SSH server, over a "direct-tcpip" channel.
+     * Unlike a local port forward, no other app on the device can reach it.
+     */
+    suspend fun openStream(host: String, port: Int): TcpChannel = withContext(Dispatchers.IO) {
+        open(JschTcpChannel(session.getStreamForwarder(host, port) as ChannelDirectTCPIP), "$host:$port")
+    }
+
+    /** Like [openStream], to a UNIX socket on the server (needs AllowStreamLocalForwarding). */
+    suspend fun openSocketStream(socketPath: String): TcpChannel = withContext(Dispatchers.IO) {
+        val channel = session.openChannel("direct-streamlocal@openssh.com") as ChannelDirectStreamLocal
+        channel.socketPath = socketPath
+        open(JschTcpChannel(channel), socketPath)
+    }
+
+    private fun open(channel: TcpChannel, target: String): TcpChannel {
+        val reason = channel.open(15_000) ?: return channel
+        channel.close()
+        throw IOException(
+            when (reason) {
+                1 -> "The SSH server doesn't allow forwarding to $target (AllowTcpForwarding / AllowStreamLocalForwarding in sshd_config)"
+                2 -> "The SSH server can't connect to $target"
+                -2 -> "The SSH connection was closed"
+                else -> "The SSH server didn't open a channel to $target"
+            },
+        )
     }
 
     /** Forwards a free local port to [remoteHost]:[remotePort] as seen from the SSH server. */

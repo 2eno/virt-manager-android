@@ -40,13 +40,21 @@ class SerialViewModel(
             // A Reader decodes UTF-8 sequences that straddle read boundaries correctly.
             val reader = channel.input.reader(Charsets.UTF_8)
             val buf = CharArray(8192)
+            var shown = 0L
             while (true) {
                 val n = reader.read(buf)
                 if (n < 0) break
                 val text = String(buf, 0, n)
                 synchronized(terminal) { terminal.feed(text) }
-                _state.update { it.copy(lines = synchronized(terminal) { terminal.snapshot() }) }
+                // Copying the whole scrollback for every read is quadratic under a flood of
+                // output; show at most every 50 ms while more is waiting.
+                val now = System.nanoTime()
+                if (!reader.ready() || now - shown > 50_000_000) {
+                    shown = now
+                    _state.update { it.copy(lines = synchronized(terminal) { terminal.snapshot() }) }
+                }
             }
+            _state.update { it.copy(lines = synchronized(terminal) { terminal.snapshot() }) }
             _state.update { it.copy(connected = false) }
         } catch (t: Throwable) {
             _state.update { it.copy(connected = false, error = ConnectionManager.friendly(t)) }
@@ -77,18 +85,24 @@ class SerialViewModel(
  * backspace and tabs, and drops ANSI escape sequences. Enough for boot logs, getty logins and
  * shells on a serial line without pulling in a full VT100 emulator.
  */
-class LineTerminal(private val maxLines: Int = 2000) {
+class LineTerminal(private val maxLines: Int = 2000, private val maxColumns: Int = 1024) {
     private val lines = ArrayDeque<StringBuilder>().apply { add(StringBuilder()) }
     private var col = 0
     private var escState = 0 // 0 none, 1 after ESC, 2 CSI, 3 OSC
+    private var escLength = 0
 
     fun feed(text: String) {
         for (ch in text) {
+            // An escape sequence that never ends must not swallow all later output.
+            if (escState >= 2 && ++escLength > MAX_ESCAPE) escState = 0
             when (escState) {
-                1 -> escState = when (ch) {
-                    '[' -> 2
-                    ']' -> 3
-                    else -> 0
+                1 -> {
+                    escLength = 0
+                    escState = when (ch) {
+                        '[' -> 2
+                        ']' -> 3
+                        else -> 0
+                    }
                 }
                 2 -> if (ch in '@'..'~') {
                     escState = 0
@@ -118,6 +132,8 @@ class LineTerminal(private val maxLines: Int = 2000) {
     }
 
     private fun put(ch: Char) {
+        // Wrap instead of growing one line without limit (e.g. output without newlines).
+        if (col >= maxColumns) newLine()
         val line = lines.last()
         while (line.length < col) line.append(' ')
         if (col < line.length) line.setCharAt(col, ch) else line.append(ch)
@@ -137,4 +153,8 @@ class LineTerminal(private val maxLines: Int = 2000) {
     }
 
     fun snapshot(): List<String> = lines.map { it.toString() }
+
+    private companion object {
+        const val MAX_ESCAPE = 256
+    }
 }

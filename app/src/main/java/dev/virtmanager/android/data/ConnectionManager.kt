@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -61,7 +62,9 @@ class ConnectionManager(private val repository: ConnectionRepository) {
         val deferred = CompletableDeferred<Boolean>()
         _hostKeyPrompt.value = HostKeyPrompt(host, port, type, fp, changed, hop, deferred)
         try {
-            runBlocking { deferred.await() }
+            // Connecting holds the manager's lock, so a prompt nobody answers must not block
+            // every other connection forever: after a while it counts as "don't trust".
+            runBlocking { withTimeoutOrNull(HOST_KEY_PROMPT_TIMEOUT_MS) { deferred.await() } ?: false }
         } finally {
             _hostKeyPrompt.value = null
         }
@@ -149,6 +152,8 @@ class ConnectionManager(private val repository: ConnectionRepository) {
     }
 
     companion object {
+        private const val HOST_KEY_PROMPT_TIMEOUT_MS = 5 * 60_000L
+
         fun friendly(t: Throwable): String {
             if (t is SshHopException) {
                 val target = "${t.hop.target.host}" + if (t.hop.target.port != 22) ":${t.hop.target.port}" else ""

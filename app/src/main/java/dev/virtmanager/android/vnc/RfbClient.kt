@@ -7,6 +7,8 @@ import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.concurrent.Executors
@@ -17,14 +19,23 @@ import javax.crypto.spec.SecretKeySpec
 /**
  * A small RFB (VNC) 3.3/3.7/3.8 client. Supports None and VNC authentication and the Raw,
  * CopyRect and DesktopSize encodings, which is everything QEMU needs. The connection is expected
- * to run over an SSH tunnel, so the transport itself is a plain localhost socket.
+ * to run over an SSH channel ([Transport]); a plain socket is used in tests.
  */
 class RfbClient(
-    private val host: String,
-    private val port: Int,
+    private val openTransport: () -> Transport,
     private val password: String?,
     private val listener: Listener,
 ) {
+    constructor(host: String, port: Int, password: String?, listener: Listener) :
+        this({ socketTransport(host, port) }, password, listener)
+
+    /** The byte streams to the VNC server. */
+    interface Transport {
+        val input: InputStream
+        val output: OutputStream
+        fun close()
+    }
+
     interface Listener {
         fun onConnected(width: Int, height: Int, name: String)
         fun onResize(width: Int, height: Int)
@@ -42,7 +53,7 @@ class RfbClient(
     /** ARGB_8888 pixels, row-major. Guarded by `synchronized(this)`. */
     @Volatile var framebuffer = IntArray(0); private set
 
-    private var socket: Socket? = null
+    @Volatile private var transport: Transport? = null
     private lateinit var input: DataInputStream
     private lateinit var output: DataOutputStream
     @Volatile private var running = false
@@ -64,13 +75,14 @@ class RfbClient(
     fun run() {
         var error: Throwable? = null
         try {
-            val s = Socket().apply { tcpNoDelay = true }
-            socket = s
-            s.connect(InetSocketAddress(host, port), 10_000)
-            input = DataInputStream(BufferedInputStream(s.getInputStream(), 256 * 1024))
-            output = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
+            val t = openTransport()
+            transport = t
+            // close() may have run before the transport existed.
+            if (closedByUser) return
+            input = DataInputStream(BufferedInputStream(t.input, 256 * 1024))
+            output = DataOutputStream(BufferedOutputStream(t.output))
             handshake()
-            running = true
+            running = !closedByUser
             requestUpdate(incremental = false)
             messageLoop()
         } catch (t: Throwable) {
@@ -78,7 +90,7 @@ class RfbClient(
         } finally {
             running = false
             writer.shutdown()
-            runCatching { socket?.close() }
+            runCatching { transport?.close() }
             listener.onDisconnected(if (closedByUser) null else error)
         }
     }
@@ -87,7 +99,7 @@ class RfbClient(
         closedByUser = true
         running = false
         writer.shutdown()
-        runCatching { socket?.close() }
+        runCatching { transport?.close() }
     }
 
     // --- Handshake -------------------------------------------------------------------------
@@ -122,6 +134,7 @@ class RfbClient(
         } else {
             securityType = input.readInt()
             if (securityType == 0) throw IOException(readReason())
+            if (securityType != SEC_NONE && securityType != SEC_VNC) throw IOException("Unsupported VNC security type $securityType")
         }
 
         if (securityType == SEC_VNC) {
@@ -134,7 +147,7 @@ class RfbClient(
             val result = input.readInt()
             if (result != 0) {
                 val reason = if (useMinor >= 8) readReason() else "Authentication failed"
-                throw AuthException(reason)
+                throw AuthException(reason.take(200))
             }
         }
 
@@ -143,9 +156,8 @@ class RfbClient(
 
         val w = input.readUnsignedShort()
         val h = input.readUnsignedShort()
-        input.skipBytes(16) // server pixel format; we override it below
-        val nameLen = input.readInt()
-        val name = ByteArray(nameLen).also { input.readFully(it) }.toString(Charsets.UTF_8)
+        skipFully(16) // server pixel format; we override it below
+        val name = readString(MAX_TEXT, Charsets.UTF_8, "desktop name")!!
         resize(w, h)
 
         setPixelFormat()
@@ -153,16 +165,38 @@ class RfbClient(
         listener.onConnected(w, h, name)
     }
 
-    private fun readReason(): String {
-        val len = input.readInt()
-        return ByteArray(len).also { input.readFully(it) }.toString(Charsets.UTF_8)
+    private fun readReason(): String =
+        readString(MAX_TEXT, Charsets.UTF_8, "reason")!!.take(500)
+
+    /**
+     * Reads a length-prefixed string. The length comes from the server, so it is never allocated
+     * unchecked: one longer than [max] is an error, or with [what] null is skipped (returns null).
+     */
+    private fun readString(max: Int, charset: java.nio.charset.Charset, what: String?): String? {
+        val len = input.readInt().toLong() and 0xFFFFFFFFL
+        if (len > max) {
+            if (what != null) throw IOException("The VNC server sent an over-long $what")
+            skipFully(len)
+            return null
+        }
+        return ByteArray(len.toInt()).also { input.readFully(it) }.toString(charset)
+    }
+
+    private fun skipFully(n: Long) {
+        var left = n
+        while (left > 0) {
+            val skipped = input.skip(left)
+            if (skipped <= 0) { input.readUnsignedByte(); left-- } else left -= skipped
+        }
     }
 
     private fun resize(w: Int, h: Int) {
+        if (w.toLong() * h > MAX_PIXELS) throw IOException("The VNC server asked for an oversized display (${w}x$h)")
+        val fb = IntArray(w * h) { 0xFF000000.toInt() }
         synchronized(this) {
             width = w
             height = h
-            framebuffer = IntArray(w * h) { 0xFF000000.toInt() }
+            framebuffer = fb
         }
     }
 
@@ -201,14 +235,12 @@ class RfbClient(
                     input.readUnsignedByte()
                     input.readUnsignedShort()
                     val n = input.readUnsignedShort()
-                    input.skipBytes(n * 6)
+                    skipFully(n * 6L)
                 }
                 2 -> listener.onBell()
                 3 -> {
-                    input.skipBytes(3)
-                    val len = input.readInt()
-                    val text = ByteArray(len).also { input.readFully(it) }.toString(Charsets.ISO_8859_1)
-                    listener.onClipboard(text)
+                    skipFully(3)
+                    readString(MAX_CLIPBOARD, Charsets.ISO_8859_1, null)?.let(listener::onClipboard)
                 }
                 else -> throw IOException("Unknown server message $type")
             }
@@ -266,6 +298,9 @@ class RfbClient(
     }
 
     private fun copyRect(sx: Int, sy: Int, dx: Int, dy: Int, w: Int, h: Int) = synchronized(this) {
+        if (sx + w > width || sy + h > height || dx + w > width || dy + h > height) {
+            throw IOException("The VNC server sent a CopyRect outside the display")
+        }
         val fb = framebuffer
         val fbW = width
         val tmp = IntArray(w * h)
@@ -359,6 +394,13 @@ class RfbClient(
     companion object {
         const val SEC_NONE = 1
         const val SEC_VNC = 2
+        /**
+         * Up to 4K (4096x2304). The framebuffer is held about four times over (client, snapshot,
+         * two bitmaps), so a hostile server asking for more could exhaust the app's memory.
+         */
+        const val MAX_PIXELS = 4096L * 2304
+        const val MAX_TEXT = 64 * 1024
+        const val MAX_CLIPBOARD = 1024 * 1024
         const val ENC_RAW = 0
         const val ENC_COPY_RECT = 1
         const val ENC_DESKTOP_SIZE = -223
@@ -392,5 +434,15 @@ class RfbClient(
             }
             return r.toByte()
         }
+    }
+}
+
+private fun socketTransport(host: String, port: Int): RfbClient.Transport {
+    val s = Socket().apply { tcpNoDelay = true }
+    s.connect(InetSocketAddress(host, port), 10_000)
+    return object : RfbClient.Transport {
+        override val input: InputStream = s.getInputStream()
+        override val output: OutputStream = s.getOutputStream()
+        override fun close() = s.close()
     }
 }

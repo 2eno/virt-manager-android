@@ -76,7 +76,11 @@ class ConnectionsViewModel(private val app: VirtManagerApp) : ViewModel() {
         app.connections.disconnect(profile.id)
         viewModelScope.launch {
             app.repository.delete(profile.id)
-            app.repository.forgetHostKeys(profile.host, profile.port)
+            // The trusted key belongs to host:port; another profile may still use it.
+            val others = profiles.value.orEmpty().filter { it.id != profile.id }
+            if (others.none { it.host == profile.host && it.port == profile.port }) {
+                app.repository.forgetHostKeys(profile.host, profile.port)
+            }
         }
     }
 

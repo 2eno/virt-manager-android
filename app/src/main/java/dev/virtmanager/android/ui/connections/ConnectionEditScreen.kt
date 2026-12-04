@@ -261,6 +261,8 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                 OutlinedTextField(
                     privateKey, { privateKey = it },
                     label = { Text("Private key (OpenSSH / PEM)") },
+                    // Keep keyboards from learning or syncing the key.
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     textStyle = MonoStyle,
                     minLines = 4, maxLines = 8,
                     visualTransformation = if (showSecret || privateKey.isEmpty()) VisualTransformation.None else PasswordVisualTransformation(),
@@ -293,6 +295,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                 }
                 OutlinedTextField(
                     passphrase, { passphrase = it }, label = { Text("Key passphrase (if any)") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     visualTransformation = visual,
                     modifier = Modifier.fillMaxWidth(),
                 )
