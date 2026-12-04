@@ -26,35 +26,26 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * EN: The host's Networks and Storage tabs ask before running a virsh call that can cut running
+ * The host's Networks and Storage tabs ask before running a virsh call that can cut running
  * VMs off (`net-destroy`, `pool-destroy`) or can't be undone (`vol-delete`), and run the harmless
  * ones (start, refresh, autostart) at once. The tabs' lists are rendered without a view model;
  * each action they ask for is then run against a fake host that only records the commands it
  * receives.
- *
- * FR : Les onglets Networks et Storage de l'hôte demandent confirmation avant un appel virsh qui
- * peut couper des VM en marche (`net-destroy`, `pool-destroy`) ou qui est irréversible
- * (`vol-delete`), et lancent tout de suite les appels sans danger (démarrage, rafraîchissement,
- * démarrage automatique). Les listes des onglets sont affichées sans view model ; chaque action
- * demandée est ensuite exécutée sur un faux hôte qui ne fait qu'enregistrer les commandes reçues.
  */
 @RunWith(RobolectricTestRunner::class)
-// EN: A tall screen, so that every card of a test fits without scrolling.
-// FR : Un écran haut, pour que toutes les cartes d'un test tiennent sans défilement.
+// A tall screen, so that every card of a test fits without scrolling.
 @Config(sdk = [34], qualifiers = "w400dp-h860dp")
 class HostTabsConfirmationTest {
     @get:Rule val compose = createComposeRule()
 
     /**
-     * EN: The actions the list asked for, with the network or pool they target.
-     * FR : Les actions demandées par la liste, avec le réseau ou le pool visé.
+     * The actions the list asked for, with the network or pool they target.
      */
     private val requested = mutableListOf<Pair<String, suspend VirshClient.() -> Unit>>()
     private val record: (String, suspend VirshClient.() -> Unit) -> Unit = { name, action -> requested += name to action }
 
     /**
-     * EN: Runs the actions asked for so far on a fake host and returns the commands it received.
-     * FR : Exécute les actions demandées jusqu'ici sur un faux hôte et renvoie les commandes reçues.
+     * Runs the actions asked for so far on a fake host and returns the commands it received.
      */
     private fun commandsSent(): List<String> {
         val sent = mutableListOf<String>()
@@ -64,13 +55,13 @@ class HostTabsConfirmationTest {
         return sent
     }
 
-    /** EN: A button inside the confirmation dialog. FR : Un bouton du dialogue de confirmation. */
+    /** A button inside the confirmation dialog. */
     private fun inDialog(text: String): SemanticsMatcher = hasText(text) and hasAnyAncestor(isDialog())
 
-    /** EN: A button on the card itself, outside any dialog. FR : Un bouton de la carte, hors dialogue. */
+    /** A button on the card itself, outside any dialog. */
     private fun onCard(text: String): SemanticsMatcher = hasText(text) and !hasAnyAncestor(isDialog())
 
-    /** EN: Fails if a dialog is shown. FR : Échoue si un dialogue est affiché. */
+    /** Fails if a dialog is shown. */
     private fun assertNoDialog() = compose.onNode(isDialog()).assertDoesNotExist()
 
     private val activeNetwork = VirtualNetwork("default", active = true, autostart = true, persistent = true)
@@ -83,7 +74,7 @@ class HostTabsConfirmationTest {
     )
     private val volume = StorageVolume("disk.qcow2", "/var/lib/libvirt/images/disk.qcow2", "file", "20.00 GiB", "2.00 GiB")
 
-    // --- Networks / Réseaux -----------------------------------------------------------------
+    // --- Networks ---------------------------------------------------------------------------
 
     @Test fun stoppingANetworkAsksFirstAndCancelLeavesItRunning() {
         compose.setContent { NetworksList(listOf(activeNetwork to null), onAction = record) }
@@ -138,15 +129,14 @@ class HostTabsConfirmationTest {
     }
 
     /**
-     * EN: Only a transient network gets the "can't be started again" warning.
-     * FR : Seul un réseau transitoire reçoit l'avertissement « ne peut pas être redémarré ».
+     * Only a transient network gets the "can't be started again" warning.
      */
     @Test fun theNetworkMessageWarnsOnlyAboutTransientNetworks() {
         assertFalse(stopNetworkMessage(activeNetwork).contains(CANT_START_AGAIN))
         assertTrue(stopNetworkMessage(transientNetwork).contains(CANT_START_AGAIN))
     }
 
-    // --- Storage pools / Pools de stockage --------------------------------------------------
+    // --- Storage pools ----------------------------------------------------------------------
 
     @Test fun stoppingAPoolAsksFirstAndCancelLeavesItRunning() {
         compose.setContent { PoolsList(listOf(pool("images", "running")), emptyMap(), onLoadVolumes = {}, onAction = record) }
@@ -198,10 +188,8 @@ class HostTabsConfirmationTest {
     }
 
     /**
-     * EN: Deleting a volume was already confirmed; this guards it through the list's new
+     * Deleting a volume was already confirmed; this guards it through the list's new
      * parameters (volumes and their loader).
-     * FR : La suppression d'un volume était déjà confirmée ; ce test la protège à travers les
-     * nouveaux paramètres de la liste (volumes et leur chargement).
      */
     @Test fun deletingAVolumeAsksFirst() {
         val loaded = mutableListOf<String>()
@@ -228,8 +216,7 @@ class HostTabsConfirmationTest {
     }
 
     /**
-     * EN: Only a transient pool gets the "can't be started again" warning.
-     * FR : Seul un pool transitoire reçoit l'avertissement « ne peut pas être redémarré ».
+     * Only a transient pool gets the "can't be started again" warning.
      */
     @Test fun thePoolMessageWarnsOnlyAboutTransientPools() {
         assertFalse(stopPoolMessage(pool("images", "running")).contains(CANT_START_AGAIN))
@@ -238,10 +225,8 @@ class HostTabsConfirmationTest {
 
     private companion object {
         /**
-         * EN: The part of the warning that matters to the user, shown only for a transient network
+         * The part of the warning that matters to the user, shown only for a transient network
          * or pool.
-         * FR : La partie de l'avertissement qui compte pour l'utilisateur, affichée seulement pour
-         * un réseau ou un pool transitoire.
          */
         const val CANT_START_AGAIN = "can't be started again"
     }

@@ -22,11 +22,8 @@ enum class DomainAction(
     START("Start", Icons.Outlined.PlayArrow, run = { startWithNetworks(it) }),
     RESUME("Resume", Icons.Outlined.PlayArrow, run = { resume(it) }),
     PAUSE("Pause", Icons.Outlined.Pause, run = { suspend(it) }),
-    // EN: Shut down and Reboot are confirmed like Reset and Force off. Shut down is the primary
+    // Shut down and Reboot are confirmed like Reset and Force off. Shut down is the primary
     // button of a running VM's card, so one stray tap must not stop a production guest.
-    // FR : Shut down et Reboot sont confirmés comme Reset et Force off. Shut down est le bouton
-    // principal de la carte d'une VM en marche : un tap involontaire ne doit pas arrêter une VM
-    // de production.
     SHUTDOWN(
         "Shut down", Icons.Outlined.PowerSettingsNew,
         confirm = "The guest is asked to shut down. Its services stay unavailable until it is started again.",

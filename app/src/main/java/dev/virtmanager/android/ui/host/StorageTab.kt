@@ -69,11 +69,8 @@ private fun parseSize(s: String?): Double? {
 }
 
 /**
- * EN: The host's storage pools, loaded when the tab is shown. The list itself is [PoolsList],
+ * The host's storage pools, loaded when the tab is shown. The list itself is [PoolsList],
  * which has no view model so that it can be tested on its own.
- *
- * FR : Les pools de stockage de l'hôte, chargés à l'affichage de l'onglet. La liste elle-même
- * est [PoolsList], sans view model pour pouvoir être testée seule.
  */
 @Composable
 fun StorageTab(state: HostUiState, vm: HostViewModel) {
@@ -87,27 +84,17 @@ fun StorageTab(state: HostUiState, vm: HostViewModel) {
 }
 
 /**
- * EN: One card per pool of [pools], with its usage, its buttons and, once listed, its volumes.
+ * One card per pool of [pools], with its usage, its buttons and, once listed, its volumes.
  * Stopping a pool and deleting a volume are confirmed first (see [stopPoolMessage]):
  * `pool-destroy` can unmount, deactivate or disconnect the storage under the running VMs that
  * use it, and removes a transient pool for good; `vol-delete` can't be undone. Starting and
  * refreshing act at once.
  *
- * FR : Une carte par pool de [pools], avec son occupation, ses boutons et, une fois listés, ses
- * volumes. L'arrêt d'un pool et la suppression d'un volume sont confirmés d'abord (voir
- * [stopPoolMessage]) : `pool-destroy` peut démonter, désactiver ou déconnecter le stockage sous
- * les VM en marche qui l'utilisent, et supprime définitivement un pool transitoire ; `vol-delete`
- * est irréversible. Le démarrage et le rafraîchissement agissent tout de suite.
- *
- * @param pools EN: the pools, or null while loading. FR : les pools, ou null pendant le
- *   chargement.
- * @param volumes EN: the volumes listed so far, by pool name. FR : les volumes déjà listés, par
- *   nom de pool.
- * @param onLoadVolumes EN: lists a pool's volumes into [volumes] when its card is expanded.
- *   FR : liste les volumes d'un pool dans [volumes] quand sa carte est dépliée.
- * @param onAction EN: runs a change, given the pool's name and the virsh call to make; the
- *   caller reports errors and reloads the pools. FR : exécute une modification, à partir du nom
- *   du pool et de l'appel virsh à faire ; l'appelant affiche les erreurs et recharge les pools.
+ * @param pools the pools, or null while loading.
+ * @param volumes the volumes listed so far, by pool name.
+ * @param onLoadVolumes lists a pool's volumes into [volumes] when its card is expanded.
+ * @param onAction runs a change, given the pool's name and the virsh call to make; the
+ *   caller reports errors and reloads the pools.
  */
 @Composable
 internal fun PoolsList(
@@ -118,8 +105,7 @@ internal fun PoolsList(
 ) {
     var expanded by rememberSaveable { mutableStateOf(setOf<String>()) }
     var deleting by remember { mutableStateOf<Pair<String, StorageVolume>?>(null) }
-    // EN: The pool whose Stop button was tapped, until the user confirms or cancels.
-    // FR : Le pool dont le bouton Stop a été touché, jusqu'à confirmation ou annulation.
+    // The pool whose Stop button was tapped, until the user confirms or cancels.
     var stopping by remember { mutableStateOf<StoragePool?>(null) }
     val colors = LocalStatusColors.current
     when {
@@ -217,17 +203,11 @@ internal fun PoolsList(
 }
 
 /**
- * EN: What stopping [pool] does, for its confirmation dialog. libvirt stops managing its volumes
+ * What stopping [pool] does, for its confirmation dialog. libvirt stops managing its volumes
  * and tries to unmount, deactivate or disconnect the storage behind it (NFS, iSCSI, LVM…), which
  * can break the running VMs that use it; libvirt doesn't delete or change the data on it. A
  * transient pool (e.g. created with `pool-create`) is removed by `pool-destroy` and can't be
  * started again from this app.
- *
- * FR : Ce que fait l'arrêt de [pool], pour son dialogue de confirmation. libvirt cesse de gérer
- * ses volumes et tente de démonter, de désactiver ou de déconnecter le stockage sous-jacent (NFS,
- * iSCSI, LVM…), ce qui peut casser les VM en marche qui l'utilisent ; libvirt ne supprime ni ne
- * modifie les données. Un pool transitoire (par exemple créé par `pool-create`) est supprimé par
- * `pool-destroy` et ne peut plus être redémarré depuis cette app.
  */
 internal fun stopPoolMessage(pool: StoragePool): String =
     "libvirt stops managing this pool's volumes and tries to unmount, deactivate or disconnect its storage " +
