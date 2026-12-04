@@ -2,12 +2,19 @@ package dev.virtmanager.android.vnc
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.EOFException
+import java.io.PipedInputStream
+import java.io.PipedOutputStream
 import java.net.ServerSocket
+import java.net.Socket
+import java.util.Collections
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
@@ -104,7 +111,8 @@ class RfbClientTest {
         val framed = CountDownLatch(1)
         val disconnected = CountDownLatch(1)
         val errorHolder = arrayOfNulls<Throwable>(1)
-        val client = RfbClient("127.0.0.1", server.localPort, null, object : RfbClient.Listener {
+        val socket = Socket("127.0.0.1", server.localPort)
+        val client = RfbClient(socket.getInputStream(), socket.getOutputStream(), socket, null, object : RfbClient.Listener {
             override fun onConnected(width: Int, height: Int, name: String) {
                 assertEquals(4, width); assertEquals(2, height); assertEquals("test", name)
                 connected.countDown()
@@ -138,5 +146,139 @@ class RfbClientTest {
         assertTrue(disconnected.await(5, TimeUnit.SECONDS))
         assertNull(errorHolder[0])
         server.close()
+    }
+
+    /** The server's hang-up ends the session with an error and releases the connection. */
+    @Test fun runsOverTheCallersStreamsAndClosesTheConnectionAtTheEnd() {
+        val server = PipeServer()
+        val connection = RecordingConnection(server)
+        val events = Events()
+        thread(isDaemon = true) {
+            server.handshake("pipe")
+            // One raw 1x1 red pixel, then the display goes away (VM shut down).
+            server.out.apply {
+                writeByte(0); writeByte(0); writeShort(1)
+                writeShort(0); writeShort(0); writeShort(1); writeShort(1); writeInt(0)
+                write(byteArrayOf(0, 0, 0xFF.toByte(), 0))
+                flush()
+            }
+            events.framed.await(5, TimeUnit.SECONDS)
+            server.hangUp()
+        }
+        val client = RfbClient(server.clientInput, server.clientOutput, connection, null, events)
+        thread(isDaemon = true) { client.run() }
+
+        assertTrue(events.connected.await(5, TimeUnit.SECONDS))
+        assertEquals("pipe", events.name)
+        assertTrue(events.framed.await(5, TimeUnit.SECONDS))
+        assertEquals(0xFFFF0000.toInt(), client.snapshot(null).first[0])
+        assertTrue(events.disconnected.await(5, TimeUnit.SECONDS))
+        assertTrue("${events.error}", events.error is EOFException)
+        // Otherwise the SSH channel would stay open until the whole SSH session ends.
+        assertTrue("connection not closed", connection.closed.await(5, TimeUnit.SECONDS))
+    }
+
+    /**
+     * close() is called on the UI thread, where Android forbids network I/O, and closing an SSH
+     * channel writes its close message: the connection must be closed on another thread.
+     */
+    @Test fun closeClosesTheConnectionOffTheCallersThread() {
+        val server = PipeServer()
+        val connection = RecordingConnection(server)
+        val events = Events()
+        val handshakeDone = CountDownLatch(1)
+        thread(isDaemon = true) {
+            server.handshake("pipe")
+            handshakeDone.countDown()
+            // Stay alive: a pipe whose writer thread died fails the reader with "Write end dead".
+            events.disconnected.await(10, TimeUnit.SECONDS)
+        }
+        val client = RfbClient(server.clientInput, server.clientOutput, connection, null, events)
+        val reader = thread(isDaemon = true) { client.run() }
+        assertTrue(events.connected.await(5, TimeUnit.SECONDS))
+        assertTrue(handshakeDone.await(5, TimeUnit.SECONDS))
+        // Close while the client waits for the display, its usual state. Closing earlier could
+        // let run() leave its loop on its own and close the connection itself.
+        awaitWaiting(reader)
+
+        client.close()
+        assertTrue("connection not closed", connection.closed.await(5, TimeUnit.SECONDS))
+        assertFalse("closed on the caller's thread", Thread.currentThread() in connection.closers)
+        // Closing the connection is what unblocks the read loop.
+        assertTrue(events.disconnected.await(5, TimeUnit.SECONDS))
+        assertNull(events.error)
+    }
+
+    /** Waits until [thread] waits; after the handshake, the client only waits in its read. */
+    private fun awaitWaiting(thread: Thread) {
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (thread.state != Thread.State.WAITING && thread.state != Thread.State.TIMED_WAITING) {
+            check(System.nanoTime() < deadline) { "${thread.name} never waited" }
+            Thread.sleep(5)
+        }
+    }
+
+    /**
+     * The other end of in-memory pipes, standing in for an SSH channel: the client gets two
+     * streams and something to close, no socket.
+     */
+    private class PipeServer {
+        private val toClient = PipedOutputStream()
+        val clientInput = PipedInputStream(toClient, 64 * 1024)
+        private val fromClient = PipedInputStream(64 * 1024)
+        val clientOutput = PipedOutputStream(fromClient)
+        val input = DataInputStream(fromClient)
+        val out = DataOutputStream(toClient)
+
+        /** Ends the client's reads with end-of-stream, as closing a JSch channel does. */
+        fun hangUp() {
+            runCatching { toClient.close() }
+        }
+
+        /** RFB 3.8 without authentication, up to the client's first update request. */
+        fun handshake(name: String) {
+            out.write("RFB 003.008\n".toByteArray()); out.flush()
+            input.readFully(ByteArray(12))
+            out.writeByte(1); out.writeByte(1); out.flush() // one type: None
+            input.readUnsignedByte()
+            out.writeInt(0); out.flush()                    // SecurityResult OK
+            input.readUnsignedByte()                        // shared flag
+            out.writeShort(2); out.writeShort(1)            // 2x1 framebuffer
+            out.write(ByteArray(16))
+            out.writeInt(name.length); out.write(name.toByteArray()); out.flush()
+            input.readFully(ByteArray(20))                  // SetPixelFormat
+            input.readUnsignedByte(); input.readUnsignedByte()
+            repeat(input.readUnsignedShort()) { input.readInt() } // SetEncodings
+            input.readFully(ByteArray(10))                  // FramebufferUpdateRequest
+        }
+    }
+
+    /** Records the threads that close it; closing hangs up the pipes. */
+    private class RecordingConnection(private val server: PipeServer) : Closeable {
+        val closers: MutableSet<Thread> = Collections.synchronizedSet(mutableSetOf())
+        val closed = CountDownLatch(1)
+        override fun close() {
+            closers += Thread.currentThread()
+            server.hangUp()
+            closed.countDown()
+        }
+    }
+
+    private class Events : RfbClient.Listener {
+        val connected = CountDownLatch(1)
+        val framed = CountDownLatch(1)
+        val disconnected = CountDownLatch(1)
+        @Volatile var name: String? = null
+        @Volatile var error: Throwable? = null
+        override fun onConnected(width: Int, height: Int, name: String) {
+            this.name = name
+            connected.countDown()
+        }
+        override fun onResize(width: Int, height: Int) = Unit
+        override fun onFrame() = framed.countDown()
+        override fun onDisconnected(error: Throwable?) {
+            this.error = error
+            disconnected.countDown()
+        }
     }
 }

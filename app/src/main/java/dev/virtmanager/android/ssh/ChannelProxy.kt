@@ -4,6 +4,10 @@ import com.jcraft.jsch.ChannelDirectTCPIP
 import com.jcraft.jsch.JSchException
 import com.jcraft.jsch.Proxy
 import com.jcraft.jsch.SocketFactory
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+import java.io.Closeable
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
@@ -13,8 +17,11 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** A "direct-tcpip" channel on an SSH session, reduced to what [ChannelProxy] needs. */
-interface TcpChannel {
+/**
+ * A "direct-tcpip" (or "direct-streamlocal@openssh.com") channel on an SSH session, reduced to
+ * what [ChannelProxy] and the VNC console need.
+ */
+interface TcpChannel : Closeable {
     val input: InputStream
     val output: OutputStream
 
@@ -23,7 +30,9 @@ interface TcpChannel {
      * prohibited, 2 connect failed, …), -1 if there was no answer in time, -2 if the session closed.
      */
     fun open(timeoutMs: Int): Int?
-    fun close()
+
+    /** Closes the channel. With JSch this sends SSH_MSG_CHANNEL_CLOSE: network I/O. */
+    override fun close()
 }
 
 internal class JschTcpChannel(private val channel: ChannelDirectTCPIP) : TcpChannel {
@@ -40,6 +49,44 @@ internal class JschTcpChannel(private val channel: ChannelDirectTCPIP) : TcpChan
     }
 
     override fun close() = channel.disconnect()
+}
+
+/**
+ * Opens [tunnel] to [target], a host:port or a UNIX socket path ([socket]) on the SSH server,
+ * and returns it.
+ *
+ * Nothing listens on the phone: the bytes go straight through the channel. A local port forward
+ * would instead open a port on the loopback, which every app on the phone can connect to.
+ *
+ * @throws IOException with a readable message if the server did not open the channel.
+ * The tunnel is then closed, as it is when the caller is cancelled meanwhile (`withContext`
+ * would otherwise drop it open). Closing writes to the network, so it runs on
+ * [Dispatchers.IO], never on the caller's (main) thread.
+ */
+internal suspend fun connectTunnel(tunnel: TcpChannel, target: String, socket: Boolean): TcpChannel {
+    try {
+        val reason = withContext(Dispatchers.IO) { tunnel.open(TUNNEL_OPEN_TIMEOUT_MS) }
+        if (reason != null) throw IOException(tunnelFailure(target, socket, reason))
+        return tunnel
+    } catch (t: Throwable) {
+        withContext(NonCancellable + Dispatchers.IO) { runCatching { tunnel.close() } }
+        throw t
+    }
+}
+
+private const val TUNNEL_OPEN_TIMEOUT_MS = 15_000
+
+/** Explains why the SSH server did not open a tunnel; [reason] as returned by [TcpChannel.open]. */
+internal fun tunnelFailure(target: String, socket: Boolean, reason: Int): String = when {
+    reason == -1 -> "The SSH server didn't open the tunnel to $target in time"
+    reason == -2 -> "Lost the connection to the SSH server"
+    // OpenSSH answers "connect failed" both for a missing socket and when
+    // AllowStreamLocalForwarding is off.
+    socket && (reason == 1 || reason == 2) ->
+        "The SSH server can't open the socket $target (missing, or AllowStreamLocalForwarding is off in sshd_config)"
+    reason == 1 -> "The SSH server doesn't allow TCP tunnels (AllowTcpForwarding in sshd_config)"
+    reason == 2 -> "The SSH server can't connect to $target"
+    else -> "The SSH server refused the tunnel to $target (reason $reason)"
 }
 
 /** The jump host refused or could not open the tunnel to the next hop. */

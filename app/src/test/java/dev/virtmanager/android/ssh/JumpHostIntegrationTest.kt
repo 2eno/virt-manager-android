@@ -12,7 +12,6 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
 import java.net.ServerSocket
-import java.net.Socket
 import kotlin.concurrent.thread
 
 /**
@@ -64,10 +63,10 @@ class JumpHostIntegrationTest {
         val server = ServerSocket(0)
         thread(isDaemon = true) { server.accept().use { s -> s.getOutputStream().write(s.getInputStream().read() + 1) } }
         val ssh = chain(hop("nas", jumpPort!!), hop("kvm", targetPort!!))
-        val local = ssh.forwardLocal("127.0.0.1", server.localPort)
-        Socket("127.0.0.1", local).use { s ->
-            s.getOutputStream().write(41)
-            assertEquals(42, s.getInputStream().read())
+        ssh.openTunnel("127.0.0.1", server.localPort).use { tunnel ->
+            tunnel.output.write(41)
+            tunnel.output.flush()
+            assertEquals(42, tunnel.input.read())
         }
         server.close()
     }

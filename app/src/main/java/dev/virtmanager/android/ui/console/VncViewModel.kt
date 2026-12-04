@@ -5,7 +5,6 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.virtmanager.android.VirtManagerApp
 import dev.virtmanager.android.data.ConnectionManager
-import dev.virtmanager.android.ssh.SshSession
 import dev.virtmanager.android.vnc.RfbClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
@@ -37,8 +36,6 @@ class VncViewModel(
 
     var client: RfbClient? = null
         private set
-    private var ssh: SshSession? = null
-    private var localPort: Int? = null
     private val frames = Channel<Unit>(Channel.CONFLATED)
     private val bitmaps = arrayOfNulls<Bitmap>(2)
     private var pixels: IntArray? = null
@@ -61,23 +58,21 @@ class VncViewModel(
                 _state.update { it.copy(needsPassword = true, status = "Password required") }
                 return@launch
             }
-            // Forward afresh on every (re)connect: after a restart of the VM its automatic port
-            // may have changed, and after an SSH reconnect the old forward is gone.
-            localPort?.let { p -> ssh?.removeForward(p) }
-            localPort = null
-            ssh = conn.ssh
-            val port = if (vnc.socket != null) {
-                conn.ssh.forwardLocalSocket(vnc.socket)
+            // A new channel on every (re)connect: after a restart of the VM its automatic port
+            // may have changed, and after an SSH reconnect the old channel is gone. The channel
+            // goes straight to the display: no local port that other apps could connect to.
+            val channel = if (vnc.socket != null) {
+                conn.ssh.openSocketTunnel(vnc.socket)
             } else {
                 val remote = vnc.port ?: conn.virsh.vncDisplay(vmName)?.let { d ->
                     d.substringAfterLast(':').toIntOrNull()?.let { 5900 + it }
                 } ?: error("The VM's VNC port is unknown (is it running?)")
                 val listen = vnc.listen?.takeUnless { it == "0.0.0.0" || it == "::" || it.isBlank() } ?: "127.0.0.1"
-                conn.ssh.forwardLocal(listen, remote)
+                conn.ssh.openTunnel(listen, remote)
             }
-            localPort = port
             _state.update { it.copy(status = "Connecting to display…") }
-            val c = RfbClient("127.0.0.1", port, password, listener(++generation))
+            // From here on the client owns the channel: it closes it when the session ends.
+            val c = RfbClient(channel.input, channel.output, channel, password, listener(++generation))
             client = c
             thread(name = "vnc-$vmName", isDaemon = true) { c.run() }
         } catch (t: Throwable) {
@@ -141,8 +136,7 @@ class VncViewModel(
     }
 
     override fun onCleared() {
-        client?.close()
+        client?.close() // also closes its SSH channel, off this (main) thread
         frames.close()
-        localPort?.let { ssh?.removeForward(it) }
     }
 }

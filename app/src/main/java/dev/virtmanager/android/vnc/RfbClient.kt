@@ -4,24 +4,31 @@ import android.annotation.SuppressLint
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
+import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
-import java.net.InetSocketAddress
-import java.net.Socket
+import java.io.InputStream
+import java.io.OutputStream
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
+import kotlin.concurrent.thread
 
 /**
  * A small RFB (VNC) 3.3/3.7/3.8 client. Supports None and VNC authentication and the Raw,
- * CopyRect and DesktopSize encodings, which is everything QEMU needs. The connection is expected
- * to run over an SSH tunnel, so the transport itself is a plain localhost socket.
+ * CopyRect and DesktopSize encodings, which is everything QEMU needs.
+ *
+ * The client speaks over [input] and [output], which the caller has already connected: in the
+ * app, an SSH channel straight to the display, so that nothing listens on the phone. The client
+ * owns [connection] and closes it when the session ends; closing it must make a blocked read of
+ * [input] return or fail.
  */
 class RfbClient(
-    private val host: String,
-    private val port: Int,
+    input: InputStream,
+    output: OutputStream,
+    private val connection: Closeable,
     private val password: String?,
     private val listener: Listener,
 ) {
@@ -42,9 +49,8 @@ class RfbClient(
     /** ARGB_8888 pixels, row-major. Guarded by `synchronized(this)`. */
     @Volatile var framebuffer = IntArray(0); private set
 
-    private var socket: Socket? = null
-    private lateinit var input: DataInputStream
-    private lateinit var output: DataOutputStream
+    private val input = DataInputStream(BufferedInputStream(input, 256 * 1024))
+    private val output = DataOutputStream(BufferedOutputStream(output))
     @Volatile private var running = false
     @Volatile private var closedByUser = false
     private val writeLock = Any()
@@ -64,11 +70,6 @@ class RfbClient(
     fun run() {
         var error: Throwable? = null
         try {
-            val s = Socket().apply { tcpNoDelay = true }
-            socket = s
-            s.connect(InetSocketAddress(host, port), 10_000)
-            input = DataInputStream(BufferedInputStream(s.getInputStream(), 256 * 1024))
-            output = DataOutputStream(BufferedOutputStream(s.getOutputStream()))
             handshake()
             running = true
             requestUpdate(incremental = false)
@@ -78,16 +79,21 @@ class RfbClient(
         } finally {
             running = false
             writer.shutdown()
-            runCatching { socket?.close() }
+            runCatching { connection.close() }
             listener.onDisconnected(if (closedByUser) null else error)
         }
     }
 
+    /**
+     * Ends the session: [run] returns and reports no error. Safe on the UI thread: closing
+     * [connection] may write to the network (an SSH channel sends its close message), which
+     * Android forbids there, so it is closed on a thread of its own.
+     */
     fun close() {
         closedByUser = true
         running = false
         writer.shutdown()
-        runCatching { socket?.close() }
+        thread(isDaemon = true, name = "rfb-close") { runCatching { connection.close() } }
     }
 
     // --- Handshake -------------------------------------------------------------------------

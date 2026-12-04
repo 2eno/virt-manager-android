@@ -14,7 +14,7 @@ import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 /**
- * Connects [RfbClient] to a real QEMU VNC server through an SSH tunnel, the same path the app
+ * Connects [RfbClient] to a real QEMU VNC server through an SSH channel, the same path the app
  * uses. Opt-in via VMA_IT_SSH_PORT / VMA_IT_SSH_KEY plus VMA_IT_VNC_PORT (no password) and
  * optionally VMA_IT_VNC_PW_PORT + VMA_IT_VNC_PW (password protected display).
  */
@@ -22,16 +22,21 @@ class QemuVncIntegrationTest {
     private val sshPort = System.getenv("VMA_IT_SSH_PORT")?.toIntOrNull()
     private val key = System.getenv("VMA_IT_SSH_KEY")
 
-    private fun tunnel(remotePort: Int): Pair<SshSession, Int> = runBlocking {
+    private fun ssh(): SshSession = runBlocking {
         val known = object : KnownHosts {
             override fun lookup(hostId: String): Pair<String, String>? = null
             override fun save(hostId: String, keyType: String, key: String) = Unit
         }
-        val ssh = SshSession.connect(
+        SshSession.connect(
             SshTarget("127.0.0.1", sshPort!!, "root", null, File(key!!).readText(), null, compression = true),
             known,
         ) { _, _, _, _, _ -> true }
-        ssh to ssh.forwardLocal("127.0.0.1", remotePort)
+    }
+
+    /** A client on its own channel to the display, as the app opens one per connection. */
+    private fun client(ssh: SshSession, remotePort: Int, password: String?, listener: RfbClient.Listener): RfbClient {
+        val channel = runBlocking { ssh.openTunnel("127.0.0.1", remotePort) }
+        return RfbClient(channel.input, channel.output, channel, password, listener)
     }
 
     private class Recorder : RfbClient.Listener {
@@ -49,9 +54,9 @@ class QemuVncIntegrationTest {
     @Test fun rendersQemuFramebuffer() {
         val vncPort = System.getenv("VMA_IT_VNC_PORT")?.toIntOrNull()
         assumeTrue(sshPort != null && key != null && vncPort != null)
-        val (ssh, local) = tunnel(vncPort!!)
+        val ssh = ssh()
         val rec = Recorder()
-        val client = RfbClient("127.0.0.1", local, null, rec)
+        val client = client(ssh, vncPort!!, null, rec)
         thread { client.run() }
         assertTrue(rec.connected.await(10, TimeUnit.SECONDS))
         assertEquals(null, rec.error)
@@ -74,15 +79,15 @@ class QemuVncIntegrationTest {
         val port = System.getenv("VMA_IT_VNC_PW_PORT")?.toIntOrNull()
         val pw = System.getenv("VMA_IT_VNC_PW")
         assumeTrue(sshPort != null && key != null && port != null && pw != null)
-        val (ssh, local) = tunnel(port!!)
+        val ssh = ssh()
 
         val bad = Recorder()
-        thread { RfbClient("127.0.0.1", local, "wrong", bad).run() }
+        thread { client(ssh, port!!, "wrong", bad).run() }
         assertTrue(bad.done.await(10, TimeUnit.SECONDS))
         assertTrue(bad.error is RfbClient.AuthException)
 
         val good = Recorder()
-        val client = RfbClient("127.0.0.1", local, pw, good)
+        val client = client(ssh, port!!, pw, good)
         thread { client.run() }
         assertTrue(good.frame.await(10, TimeUnit.SECONDS))
         assertEquals(null, good.error)

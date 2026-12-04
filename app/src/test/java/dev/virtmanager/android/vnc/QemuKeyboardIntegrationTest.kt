@@ -6,6 +6,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 import java.io.File
+import java.net.Socket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
@@ -24,6 +25,16 @@ class QemuKeyboardIntegrationTest {
         log.delete()
     }
 
+    /** Waits for QEMU's VNC port, then connects to it. */
+    private fun connectWhenOpen(port: Int): Socket {
+        val deadline = System.currentTimeMillis() + 5000
+        while (true) {
+            runCatching { return Socket("127.0.0.1", port) }
+            check(System.currentTimeMillis() < deadline) { "QEMU didn't open its VNC port" }
+            Thread.sleep(100)
+        }
+    }
+
     @Test fun shiftedSymbolsArriveShifted() {
         assumeTrue(System.getenv("VMA_IT_QEMU") != null)
         val display = 23
@@ -33,18 +44,13 @@ class QemuKeyboardIntegrationTest {
         ).redirectErrorStream(true).start()
 
         val connected = CountDownLatch(1)
-        val client = RfbClient("127.0.0.1", 5900 + display, null, object : RfbClient.Listener {
+        val socket = connectWhenOpen(5900 + display)
+        val client = RfbClient(socket.getInputStream(), socket.getOutputStream(), socket, null, object : RfbClient.Listener {
             override fun onConnected(width: Int, height: Int, name: String) = connected.countDown()
             override fun onResize(width: Int, height: Int) = Unit
             override fun onFrame() = Unit
             override fun onDisconnected(error: Throwable?) = Unit
         })
-        // Wait for QEMU's VNC port before connecting.
-        val deadline = System.currentTimeMillis() + 5000
-        while (runCatching { java.net.Socket("127.0.0.1", 5900 + display).close() }.isFailure) {
-            check(System.currentTimeMillis() < deadline) { "QEMU didn't open its VNC port" }
-            Thread.sleep(100)
-        }
         thread(isDaemon = true) { client.run() }
         assertTrue(connected.await(10, TimeUnit.SECONDS))
 

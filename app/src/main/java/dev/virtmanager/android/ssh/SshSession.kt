@@ -1,5 +1,6 @@
 package dev.virtmanager.android.ssh
 
+import com.jcraft.jsch.ChannelDirectStreamLocal
 import com.jcraft.jsch.ChannelDirectTCPIP
 import com.jcraft.jsch.ChannelExec
 import com.jcraft.jsch.HostKey
@@ -150,18 +151,23 @@ class SshSession private constructor(
         pty
     }
 
-    /** Forwards a free local port to [remoteHost]:[remotePort] as seen from the SSH server. */
-    suspend fun forwardLocal(remoteHost: String, remotePort: Int): Int = withContext(Dispatchers.IO) {
-        session.setPortForwardingL("127.0.0.1", 0, remoteHost, remotePort)
+    /**
+     * Opens a "direct-tcpip" channel to [remoteHost]:[remotePort] as seen from the SSH server.
+     * Unlike a local port forward, no port is opened on the phone. See [connectTunnel].
+     */
+    suspend fun openTunnel(remoteHost: String, remotePort: Int): TcpChannel {
+        val channel = session.getStreamForwarder(remoteHost, remotePort) as ChannelDirectTCPIP
+        return connectTunnel(JschTcpChannel(channel), "$remoteHost:$remotePort", socket = false)
     }
 
-    /** Forwards a free local port to a UNIX socket on the server (VNC over socket). */
-    suspend fun forwardLocalSocket(socketPath: String): Int = withContext(Dispatchers.IO) {
-        session.setSocketForwardingL("127.0.0.1", 0, socketPath, null, 15_000)
-    }
-
-    fun removeForward(localPort: Int) {
-        runCatching { session.delPortForwardingL("127.0.0.1", localPort) }
+    /**
+     * Opens a "direct-streamlocal@openssh.com" channel to a UNIX socket on the server (VNC over
+     * a socket). Unlike a local port forward, no port is opened on the phone. See [connectTunnel].
+     */
+    suspend fun openSocketTunnel(socketPath: String): TcpChannel {
+        val channel = session.openChannel("direct-streamlocal@openssh.com") as ChannelDirectStreamLocal
+        channel.socketPath = socketPath
+        return connectTunnel(JschTcpChannel(channel), socketPath, socket = true)
     }
 
     fun close() {

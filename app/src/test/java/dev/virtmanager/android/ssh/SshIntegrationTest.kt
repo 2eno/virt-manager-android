@@ -15,7 +15,6 @@ import org.junit.Before
 import org.junit.Test
 import java.io.File
 import java.net.ServerSocket
-import java.net.Socket
 import kotlin.concurrent.thread
 
 /**
@@ -109,17 +108,16 @@ class SshIntegrationTest {
         pty.close()
     }
 
-    @Test fun portForwarding() = runBlocking<Unit> {
+    @Test fun tunnelToServerPort() = runBlocking<Unit> {
         val echo = ServerSocket(0)
         thread {
             echo.accept().use { s -> s.getOutputStream().write(s.getInputStream().read()) }
         }
-        val local = session.forwardLocal("127.0.0.1", echo.localPort)
-        Socket("127.0.0.1", local).use { s ->
-            s.getOutputStream().write(42)
-            assertEquals(42, s.getInputStream().read())
+        session.openTunnel("127.0.0.1", echo.localPort).use { tunnel ->
+            tunnel.output.write(42)
+            tunnel.output.flush()
+            assertEquals(42, tunnel.input.read())
         }
-        session.removeForward(local)
         echo.close()
     }
 }
