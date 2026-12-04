@@ -24,8 +24,8 @@ class DeleteDomainTest {
 
     private val shutOff = "Id: -\nName: web\nState: shut off\n"
 
-    // EN: What `virsh capabilities` reports on libvirt 9.9.0 or later: external snapshots can be reverted.
-    // FR : Ce que `virsh capabilities` annonce avec libvirt 9.9.0 ou plus : les snapshots externes peuvent être rétablis.
+    // What `virsh capabilities` reports on libvirt 9.9.0 or later: external snapshots can
+    // be reverted.
     private val externalSnapshotCaps = "<capabilities><guest><os_type>hvm</os_type><arch name='x86_64'/>" +
         "<features><disksnapshot default='on' toggle='no'/><externalSnapshot/></features></guest></capabilities>"
 
