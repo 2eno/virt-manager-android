@@ -11,12 +11,15 @@ import com.jcraft.jsch.UserInfo
 import dev.virtmanager.android.libvirt.CommandRunner
 import dev.virtmanager.android.libvirt.ExecResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Semaphore
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.coroutineContext
 
 data class SshTarget(
@@ -173,15 +176,17 @@ class SshSession private constructor(
         private const val KEEPALIVE_MS = 20_000
 
         /**
-         * Connects to [target], over a "direct-tcpip" channel of [via] if given (ProxyJump). The
-         * new session takes ownership of [via] only once it is connected.
+         * Connects to [target], over a "direct-tcpip" channel of [via] if given (ProxyJump).
+         * The new session takes ownership of [via] only once it is connected. JSch cannot
+         * interrupt the handshake: if the caller is cancelled meanwhile, the session it opens is
+         * closed (not [via], which stays the caller's) and the CancellationException goes on.
          */
         suspend fun connect(
             target: SshTarget,
             knownHosts: KnownHosts,
             via: SshSession? = null,
             verifier: HostKeyVerifier,
-        ): SshSession = withContext(Dispatchers.IO) {
+        ): SshSession = openOnIo(close = { it.session.disconnect() }) {
             SshCrypto.configure()
             val jsch = JSch()
             if (!target.privateKey.isNullOrBlank()) {
@@ -195,14 +200,7 @@ class SshSession private constructor(
             jsch.hostKeyRepository = TofuRepository(jsch, knownHosts, verifier, target.port)
             val session = jsch.getSession(target.username, target.host, target.port)
             target.password?.takeIf { it.isNotEmpty() }?.let { session.setPassword(it) }
-            session.userInfo = object : UserInfo {
-                override fun getPassphrase() = target.keyPassphrase
-                override fun getPassword() = target.password
-                override fun promptPassword(message: String?) = !target.password.isNullOrEmpty()
-                override fun promptPassphrase(message: String?) = !target.keyPassphrase.isNullOrEmpty()
-                override fun promptYesNo(message: String?) = false
-                override fun showMessage(message: String?) = Unit
-            }
+            session.userInfo = TargetUserInfo(target)
             session.setConfig("StrictHostKeyChecking", "yes")
             if (target.compression) {
                 session.setConfig("compression.s2c", "zlib@openssh.com,zlib,none")
@@ -224,10 +222,52 @@ class SshSession private constructor(
 }
 
 /**
+ * Runs the blocking [open] on [Dispatchers.IO] and returns what it opened. When the caller is
+ * cancelled while [open] runs, withContext drops the result once [open] returns: [close] then
+ * releases it before the CancellationException goes on, so that nothing is left open. [open]
+ * itself is not interrupted; it runs to its end or to its own timeout first.
+ *
+ * @param close releases what [open] returned; its own errors are ignored.
+ * @throws kotlinx.coroutines.CancellationException if the caller was cancelled, after [close].
+ */
+internal suspend fun <T : Any> openOnIo(close: (T) -> Unit, open: () -> T): T {
+    val opened = AtomicReference<T?>(null)
+    try {
+        return withContext(Dispatchers.IO) { open().also { opened.set(it) } }
+    } catch (t: Throwable) {
+        // Once open() has returned, only the caller's cancellation makes withContext throw.
+        // Closing writes to the network: on IO, not on the caller's (main) thread.
+        opened.get()?.let { withContext(NonCancellable + Dispatchers.IO) { runCatching { close(it) } } }
+        throw t
+    }
+}
+
+/**
+ * Gives JSch the secrets of [target]. The password is set on the session beforehand and is
+ * tried once: [promptPassword] refuses a retry. A retry would send the same password again, up to
+ * 6 times (JSch's max_auth_tries), each one counted by the server's MaxAuthTries, fail2ban or
+ * account lockout, and would end with "Too many authentication failures". Refused once, the
+ * password ends with JSch's "Auth cancel" instead, which the app reads as an authentication
+ * failure and asks for the password again.
+ */
+internal class TargetUserInfo(private val target: SshTarget) : UserInfo {
+    override fun getPassphrase() = target.keyPassphrase
+    override fun getPassword() = target.password
+    override fun promptPassword(message: String?) = false
+    override fun promptPassphrase(message: String?) = !target.keyPassphrase.isNullOrEmpty()
+    override fun promptYesNo(message: String?) = false
+    override fun showMessage(message: String?) = Unit
+}
+
+/**
  * Trust-on-first-use host key repository. Unknown keys are shown to the user via [verifier];
  * a changed key is reported loudly and only accepted on explicit confirmation.
+ *
+ * Connections run in parallel: two of them through the same new host (two VMs behind one jump
+ * host) would both ask about its key. Asking is done under a lock per host, and the store is read
+ * again once the lock is held, so the second connection finds the key the user just accepted.
  */
-private class TofuRepository(
+internal class TofuRepository(
     private val jsch: JSch,
     private val store: KnownHosts,
     private val verifier: HostKeyVerifier,
@@ -240,13 +280,22 @@ private class TofuRepository(
         val hk = HostKey(host, key)
         val id = hostId(host)
         val encoded = hk.key
-        val stored = store.lookup(id)
-        if (stored != null && stored.second == encoded) return HostKeyRepository.OK
-        val name = host.removePrefix("[").substringBefore("]")
-        val accepted = verifier.verify(name, port, hk.type, hk.getFingerPrint(jsch), changed = stored != null)
-        if (!accepted) return if (stored != null) HostKeyRepository.CHANGED else HostKeyRepository.NOT_INCLUDED
-        store.save(id, hk.type, encoded)
-        return HostKeyRepository.OK
+        if (store.lookup(id)?.second == encoded) return HostKeyRepository.OK
+        synchronized(asking.getOrPut(id) { Any() }) {
+            val stored = store.lookup(id)
+            if (stored != null && stored.second == encoded) return HostKeyRepository.OK
+            val name = host.removePrefix("[").substringBefore("]")
+            val accepted = verifier.verify(name, port, hk.type, hk.getFingerPrint(jsch), changed = stored != null)
+            if (!accepted) return if (stored != null) HostKeyRepository.CHANGED else HostKeyRepository.NOT_INCLUDED
+            store.save(id, hk.type, encoded)
+            return HostKeyRepository.OK
+        }
+    }
+
+    private companion object {
+        // Shortcut: one lock per host id ever asked about, never removed; the hosts the user
+        // connects to bound their number. Use reference-counted locks if that ever grows unbounded.
+        val asking = ConcurrentHashMap<String, Any>()
     }
 
     override fun add(hostkey: HostKey, ui: UserInfo?) = store.save(hostId(hostkey.host), hostkey.type, hostkey.key)
