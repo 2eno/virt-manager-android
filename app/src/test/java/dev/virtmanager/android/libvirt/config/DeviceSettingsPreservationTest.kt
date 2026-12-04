@@ -6,24 +6,17 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * EN: Saving a device's form changes only what the user changed. The tests take a device as
+ * Saving a device's form changes only what the user changed. The tests take a device as
  * libvirt stores it, with settings the form doesn't show (startupPolicy, seclabel, TPM state …),
  * change a value through the form's settings and, except where noted, compare the whole device
  * XML with the expected one.
- *
- * FR : Enregistrer le formulaire d'un périphérique ne change que ce que l'utilisateur a modifié.
- * Les tests partent d'un périphérique tel que libvirt l'enregistre, avec des réglages que le
- * formulaire n'affiche pas (startupPolicy, seclabel, état du TPM …), changent une valeur via les
- * réglages du formulaire et, sauf mention contraire, comparent tout le XML du périphérique à celui
- * attendu.
  */
 class DeviceSettingsPreservationTest {
     private fun alma() = DomainConfig.parse(javaClass.getResource("/almalinux10.xml")!!.readText())
 
     /**
-     * EN: [xml] serialized like [DomainConfig.deviceXml], without the indentation between tags
-     * unless [indented]. FR : [xml] sérialisé comme [DomainConfig.deviceXml], sans l'indentation
-     * entre les balises sauf si [indented].
+     * [xml] serialized like [DomainConfig.deviceXml], without the indentation between tags
+     * unless [indented].
      */
     private fun norm(xml: String, indented: Boolean = false) = Dom.serialize(Dom.parse(prepare(xml, indented)).documentElement)
 
@@ -31,11 +24,8 @@ class DeviceSettingsPreservationTest {
         if (indented) xml.trimIndent() else xml.trimIndent().replace(Regex(">\\s+<"), "><")
 
     /**
-     * EN: Adds [xml] to a VM (after [before] changed the VM), reads its form settings, changes
+     * Adds [xml] to a VM (after [before] changed the VM), reads its form settings, changes
      * them with [edit], applies them like the "Apply" button does and returns the device's XML.
-     * FR : Ajoute [xml] à une VM (après que [before] a modifié la VM), lit les réglages de son
-     * formulaire, les change avec [edit], les applique comme le bouton « Apply » et renvoie le XML
-     * du périphérique.
      */
     private inline fun <reified T : DeviceSettings> edited(
         xml: String,
@@ -51,8 +41,7 @@ class DeviceSettingsPreservationTest {
         return cfg.deviceXml(index)!!
     }
 
-    // EN: A LUKS-encrypted Windows disk whose image may be missing, kept out of host relabelling.
-    // FR : Disque Windows chiffré LUKS dont l'image peut manquer, exclu du réétiquetage de l'hôte.
+    // A LUKS-encrypted Windows disk whose image may be missing, kept out of host relabelling.
     private val fileDisk = """
         <disk type='file' device='disk'>
           <driver name='qemu' type='qcow2' cache='none' io='native' discard='unmap'/>
@@ -66,8 +55,7 @@ class DeviceSettingsPreservationTest {
         </disk>
     """
 
-    // EN: A shared multipath LUN with SCSI persistent reservations, as used by guest clusters.
-    // FR : LUN multipath partagée avec réservations SCSI persistantes, comme pour un cluster.
+    // A shared multipath LUN with SCSI persistent reservations, as used by guest clusters.
     private val blockLun = """
         <disk type='block' device='lun'>
           <driver name='qemu' type='raw' cache='none' io='native'/>
@@ -93,8 +81,7 @@ class DeviceSettingsPreservationTest {
     }
 
     @Test fun diskSourcePathAndTypeChangesKeepSourceDetails() {
-        // EN: A new path is written into the existing <source>. FR : Un nouveau chemin est écrit
-        //     dans la <source> existante.
+        // A new path is written into the existing <source>.
         assertEquals(
             norm(fileDisk.replace("win11.qcow2", "win11-clone.qcow2")),
             edited<DiskSettings>(fileDisk) { it.copy(source = "/var/lib/libvirt/images/win11-clone.qcow2") },
@@ -104,10 +91,8 @@ class DeviceSettingsPreservationTest {
             edited<DiskSettings>(blockLun) { it.copy(source = "/dev/mapper/mpathb") },
         )
 
-        // EN: The form has no source type choice; these type switches go through the API.
-        //     file <-> block swaps the path attribute and keeps the rest.
-        // FR : Le formulaire n'a pas de choix de type de source ; ces changements de type passent
-        //      par l'API. file <-> block échange l'attribut du chemin et garde le reste.
+        // The form has no source type choice; these type switches go through the API.
+        // file <-> block swaps the path attribute and keeps the rest.
         val image = """
             <disk type='file' device='disk'>
               <driver name='qemu' type='raw'/>
@@ -119,8 +104,7 @@ class DeviceSettingsPreservationTest {
         assertEquals(norm(blockDev), edited<DiskSettings>(image) { it.copy(sourceType = "block", source = "/dev/vg0/data") })
         assertEquals(norm(image), edited<DiskSettings>(blockDev) { it.copy(sourceType = "file", source = "/srv/data.img") })
 
-        // EN: A pool volume describes other storage: its <source> is replaced.
-        // FR : Un volume de pool décrit un autre stockage : sa <source> est remplacée.
+        // A pool volume describes other storage: its <source> is replaced.
         val pooled = """
             <disk type='volume' device='disk'>
               <driver name='qemu' type='qcow2'/>
@@ -150,9 +134,8 @@ class DeviceSettingsPreservationTest {
             edited<DiskSettings>(ejected) { it.copy(source = "/iso/debian.iso") },
         )
 
-        // EN: Without other settings, ejecting removes <source>; inserting creates it before
-        //     <target>. FR : Sans autre réglage, éjecter retire <source> ; insérer la crée avant
-        //     <target>.
+        // Without other settings, ejecting removes <source>; inserting creates it before
+        // <target>.
         val plain = cdrom.replace(" startupPolicy='optional'", "")
         val empty = plain.replace("<source file='/iso/virtio-win.iso'/>", "")
         assertEquals(norm(empty), edited<DiskSettings>(plain) { it.copy(source = null) })
@@ -160,8 +143,7 @@ class DeviceSettingsPreservationTest {
     }
 
     @Test fun tpmEditKeepsBackendUnlessItsTypeChanges() {
-        // EN: A Windows 11 TPM with BitLocker: its state is encrypted and kept across undefine.
-        // FR : TPM d'un Windows 11 avec BitLocker : son état est chiffré et survit à undefine.
+        // A Windows 11 TPM with BitLocker: its state is encrypted and kept across undefine.
         val bitlocker = """
             <tpm model='tpm-tis'>
               <backend type='emulator' version='2.0' persistent_state='yes'>
@@ -176,19 +158,15 @@ class DeviceSettingsPreservationTest {
             edited<TpmSettings>(bitlocker) { it.copy(model = "tpm-crb") },
         )
 
-        // EN: A TPM 1.2 stays 1.2: its state is not silently swapped for a new, empty TPM 2.0.
-        // FR : Un TPM 1.2 reste en 1.2 : son état n'est pas remplacé sans rien dire par un nouveau
-        //      TPM 2.0 vide.
+        // A TPM 1.2 stays 1.2: its state is not silently swapped for a new, empty TPM 2.0.
         val tpm12 = "<tpm model='tpm-tis'><backend type='emulator' version='1.2'/></tpm>"
         assertEquals(norm(tpm12.replace("tpm-tis", "tpm-crb")), edited<TpmSettings>(tpm12) { it.copy(model = "tpm-crb") })
 
-        // EN: A passthrough backend gets the new device path. FR : Un backend passthrough reçoit le
-        //     nouveau chemin du périphérique.
+        // A passthrough backend gets the new device path.
         val host = "<tpm model='tpm-tis'><backend type='passthrough'><device path='/dev/tpm0'/></backend></tpm>"
         assertEquals(norm(host.replace("/dev/tpm0", "/dev/tpmrm0")), edited<TpmSettings>(host) { it.copy(path = "/dev/tpmrm0") })
 
-        // EN: Switching the backend type builds a new backend. FR : Changer de type de backend en
-        //     construit un nouveau.
+        // Switching the backend type builds a new backend.
         assertEquals(
             norm("<tpm model='tpm-tis'><backend type='passthrough'><device path='/dev/tpm0'/></backend><alias name='ua-tpm0'/></tpm>"),
             edited<TpmSettings>(bitlocker) { it.copy(backend = "passthrough", path = "/dev/tpm0") },
@@ -207,17 +185,14 @@ class DeviceSettingsPreservationTest {
               <target type='virtio' port='0'/>
             </console>
         """
-        // EN: libvirt allows a serial target only on the first console: the VM's pty console goes.
-        // FR : libvirt n'accepte une cible série que sur la première console : celle en pty de la
-        //      VM est retirée.
+        // libvirt allows a serial target only on the first console: the VM's pty console goes.
         val firstConsole: (DomainConfig) -> Unit = { cfg -> cfg.removeDevice(cfg.devices().first { it.tag == "console" }.index) }
         assertEquals(
             norm(console.replace("type='virtio'", "type='serial'")),
             edited<CharSettings>(console, before = firstConsole) { it.copy(targetType = "serial") },
         )
-        // EN: Another backend type drops the old type's <source>. FR : Un autre type de backend
-        //     retire la <source> de l'ancien type.
-        // EN: Checked on the parts that matter. FR : Vérifié sur les parties qui comptent.
+        // Another backend type drops the old type's <source>.
+        // Checked on the parts that matter.
         val pty = edited<CharSettings>(console) { it.copy(type = "pty") }
         assertTrue(pty, pty.startsWith("<console type=\"pty\"") && "<source" !in pty)
     }
@@ -245,7 +220,7 @@ class DeviceSettingsPreservationTest {
             norm(share.replace("</filesystem>", "<readonly/></filesystem>")),
             edited<FilesystemSettings>(share) { it.copy(readOnly = true) },
         )
-        // EN: virtiofs only supports passthrough. FR : virtiofs n'accepte que passthrough.
+        // virtiofs only supports passthrough.
         val virtiofs = "<filesystem type='mount' accessmode='squash'><driver type='path'/><source dir='/srv'/><target dir='srv'/></filesystem>"
         assertEquals(
             norm(virtiofs.replace("squash", "passthrough").replace("'path'", "'virtiofs'")),
@@ -260,7 +235,7 @@ class DeviceSettingsPreservationTest {
             norm(vnc.replace("keymap='fr'", "keymap='fr' passwd='s3cret'")),
             edited<GraphicsSettings>(vnc) { it.copy(password = "s3cret") },
         )
-        // EN: Choosing "Localhost only" replaces it. FR : Choisir « Localhost only » la remplace.
+        // Choosing "Localhost only" replaces it.
         assertEquals(
             norm("<graphics type='vnc' port='-1' autoport='yes' keymap='fr' listen='127.0.0.1'><listen type='address' address='127.0.0.1'/></graphics>"),
             edited<GraphicsSettings>(vnc) { it.copy(listen = "127.0.0.1") },
@@ -273,8 +248,7 @@ class DeviceSettingsPreservationTest {
               <gl enable='yes' rendernode='/dev/dri/by-path/pci-0000:00:02.0-render'/>
             </graphics>
         """
-        // EN: <listen> is written again, after the other children. FR : <listen> est réécrit,
-        //     après les autres enfants.
+        // <listen> is written again, after the other children.
         assertEquals(
             norm("<graphics type='spice' passwd='s3cret'><image compression='off'/><gl enable='yes' rendernode='/dev/dri/by-path/pci-0000:00:02.0-render'/><listen type='none'/></graphics>"),
             edited<GraphicsSettings>(gl) { it.copy(password = "s3cret") },
@@ -294,8 +268,7 @@ class DeviceSettingsPreservationTest {
         """
         assertEquals(norm(qxl.replace("heads='1'", "heads='2'")), edited<VideoSettings>(qxl) { it.copy(heads = 2) })
 
-        // EN: libvirt accepts a render node on <acceleration> only with the vhost-user GPU.
-        // FR : libvirt n'accepte un render node sur <acceleration> qu'avec le GPU vhost-user.
+        // libvirt accepts a render node on <acceleration> only with the vhost-user GPU.
         val virgl = """
             <video>
               <driver name='vhostuser'/>
@@ -308,8 +281,7 @@ class DeviceSettingsPreservationTest {
             norm(virgl.replace("<acceleration accel3d='yes' rendernode='/dev/dri/renderD128'/>", "")),
             edited<VideoSettings>(virgl) { it.copy(accel3d = false) },
         )
-        // EN: A new model drops what belonged to the old one. FR : Un nouveau modèle retire ce qui
-        //     appartenait à l'ancien.
+        // A new model drops what belonged to the old one.
         assertEquals(norm("<video><model heads='1' type='virtio'/></video>"), edited<VideoSettings>(qxl) { it.copy(model = "virtio") })
     }
 
@@ -323,8 +295,7 @@ class DeviceSettingsPreservationTest {
             </redirdev>
         """
         assertEquals(norm(redir.replace("4000", "4001")), edited<RedirdevSettings>(redir) { it.copy(port = 4001) })
-        // EN: Another type drops the TCP source (checked on the parts that matter).
-        // FR : Un autre type retire la source TCP (vérifié sur les parties qui comptent).
+        // Another type drops the TCP source (checked on the parts that matter).
         val spice = edited<RedirdevSettings>(redir) { it.copy(type = "spicevmc") }
         assertTrue(spice, spice.startsWith("<redirdev bus=\"usb\" type=\"spicevmc\"") && "<source" !in spice && "<boot order=\"3\"/>" in spice)
     }
@@ -338,11 +309,8 @@ class DeviceSettingsPreservationTest {
     }
 
     @Test fun unchangedFormLeavesDeviceAsIs() {
-        // EN: The Apply button stays disabled while nothing changed; for other callers, applying
-        //     the settings read from a device, unchanged, is a no-op for every form here.
-        // FR : Le bouton Apply reste désactivé tant que rien n'a changé ; pour les autres
-        //      appelants, appliquer sans modification les réglages lus sur un périphérique ne
-        //      change rien, pour chaque formulaire ici.
+        // The Apply button stays disabled while nothing changed; for other callers, applying
+        // the settings read from a device, unchanged, is a no-op for every form here.
         listOf(fileDisk, blockLun).forEach { assertEquals(norm(it), edited<DiskSettings>(it) { s -> s }) }
         val unchanged = listOf(
             "<tpm model='tpm-crb'><backend type='emulator' version='2.0' persistent_state='yes'><encryption secret='6dd3e4a5-1d76-44ce-961f-f119f5aad935'/></backend></tpm>",
@@ -357,8 +325,7 @@ class DeviceSettingsPreservationTest {
     }
 
     @Test fun indentedXmlAsDumpedByVirshIsKept() {
-        // EN: virsh dumpxml indents its output; the whitespace between tags is kept as well.
-        // FR : virsh dumpxml indente sa sortie ; les espaces entre les balises sont gardés aussi.
+        // virsh dumpxml indents its output; the whitespace between tags is kept as well.
         assertEquals(
             norm(fileDisk.replace("cache='none'", "cache='writeback'"), indented = true),
             edited<DiskSettings>(fileDisk, indented = true) { it.copy(cache = "writeback") },

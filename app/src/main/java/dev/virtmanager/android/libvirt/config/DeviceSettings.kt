@@ -8,15 +8,10 @@ import org.w3c.dom.Element
  */
 sealed interface DeviceSettings {
     /**
-     * EN: Writes these settings into the existing device [el]. Attributes and child elements this
+     * Writes these settings into the existing device [el]. Attributes and child elements this
      * form doesn't edit stay as they are. Those that depend on a type or model the form edits (a
      * disk source, a TPM backend, video memory sizes …) are kept as long as that type or model
      * doesn't change.
-     *
-     * FR : Écrit ces réglages dans le périphérique existant [el]. Les attributs et éléments
-     * enfants que ce formulaire ne modifie pas restent tels quels. Ceux qui dépendent d'un type ou
-     * d'un modèle que le formulaire modifie (source d'un disque, backend d'un TPM, tailles mémoire
-     * d'une vidéo …) sont gardés tant que ce type ou ce modèle ne change pas.
      */
     fun apply(el: Element, cfg: DomainConfig)
     fun toXml(cfg: DomainConfig): String
@@ -87,24 +82,15 @@ data class DiskSettings(
     }
 
     /**
-     * EN: Writes [source] into the disk's existing `<source>` instead of rebuilding it, so what
+     * Writes [source] into the disk's existing `<source>` instead of rebuilding it, so what
      * this form doesn't edit stays: `startupPolicy`, `<seclabel>`, `<reservations>`,
      * `<encryption>` … Only the path attribute is set. The other type's path attribute ("file" or
      * "dev") is removed only when the type switches between file and block. A source of another
      * type (volume, network …) describes other storage, so it is replaced. With no path (an empty
      * CD-ROM) the path attribute goes, and the element too when nothing else is left in it.
      *
-     * FR : Écrit [source] dans la `<source>` existante du disque au lieu de la reconstruire, pour
-     * garder ce que ce formulaire ne modifie pas : `startupPolicy`, `<seclabel>`,
-     * `<reservations>`, `<encryption>` … Seul l'attribut du chemin est écrit. L'attribut de
-     * chemin de l'autre type (« file » ou « dev ») n'est retiré que si le type passe de file à
-     * block ou inversement. Une source d'un autre type (volume, network …) décrit un autre
-     * stockage : elle est remplacée. Sans chemin (CD-ROM vide), l'attribut du chemin est retiré,
-     * et l'élément aussi s'il ne contient plus rien.
-     *
-     * @param el EN: the `<disk>` element. FR : l'élément `<disk>`.
-     * @param oldType EN: the disk's type before this edit. FR : le type du disque avant la
-     *   modification.
+     * @param el the `<disk>` element.
+     * @param oldType the disk's type before this edit.
      */
     private fun writeSource(el: Element, oldType: String) {
         val pathAttr = if (sourceType == "block") "dev" else "file"
@@ -282,8 +268,7 @@ data class GraphicsSettings(
         }
         val socketPath = el.child("listen")?.takeIf { it.attr("type") == "socket" }?.attr("socket")
         el.removeChildren("listen")
-        // EN: An enabled <gl> stays as it is, with its render node. FR : Un <gl> activé reste tel
-        //     quel, avec son render node.
+        // An enabled <gl> stays as it is, with its render node.
         if (type != "spice" || !openGl) el.removeChildren("gl")
         el.setAttribute("type", type)
         fill(el, socketPath)
@@ -323,13 +308,9 @@ data class GraphicsSettings(
         const val SOCKET = "socket"
 
         /**
-         * EN: Prefix of [listen] for a listen on a libvirt virtual network, followed by the
+         * Prefix of [listen] for a listen on a libvirt virtual network, followed by the
          * network's name: "network:default". Without it such a listen was read as "127.0.0.1"
          * and replaced by that address when the form was saved.
-         *
-         * FR : Préfixe de [listen] pour une écoute sur un réseau virtuel libvirt, suivi du nom du
-         * réseau : « network:default ». Sans lui, une telle écoute était lue comme « 127.0.0.1 »
-         * et remplacée par cette adresse à l'enregistrement du formulaire.
          */
         const val NETWORK = "network:"
 
@@ -365,10 +346,8 @@ data class VideoSettings(val model: String = "virtio", val heads: Int = 1, val a
         val m = el.ensure("model")
         val primary = m.attr("primary")
         val had3d = m.child("acceleration")?.attr("accel3d") == "yes"
-        // EN: Memory sizes, <acceleration> and the PCI address belong to the model: they are reset
-        //     only when the model changes, so changing the heads keeps them.
-        // FR : Tailles mémoire, <acceleration> et adresse PCI dépendent du modèle : elles ne sont
-        //      réinitialisées que si le modèle change, changer le nombre d'écrans les garde.
+        // Memory sizes, <acceleration> and the PCI address belong to the model: they are reset
+        // only when the model changes, so changing the heads keeps them.
         if (m.attr("type") != model) {
             listOf("vram", "ram", "vgamem", "vram64").forEach(m::removeAttribute) // model specific
             m.removeChildren("acceleration")
@@ -377,9 +356,8 @@ data class VideoSettings(val model: String = "virtio", val heads: Int = 1, val a
         m.setAttribute("type", model)
         m.setAttribute("heads", heads.toString())
         m.setAttr("primary", primary)
-        // EN: Turning 3D on keeps an existing <acceleration> (render node …); turning it off removes
-        //     it. FR : Activer la 3D garde une <acceleration> existante (render node …) ; la
-        //     désactiver la retire.
+        // Turning 3D on keeps an existing <acceleration> (render node …); turning it off
+        // removes it.
         if (accel3d && model == "virtio") m.ensure("acceleration").setAttribute("accel3d", "yes")
         else if (had3d) m.removeChildren("acceleration")
     }
@@ -414,10 +392,8 @@ data class CharSettings(
     val targetName: String? = null,       // channel: org.qemu.guest_agent.0, com.redhat.spice.0
 ) : DeviceSettings {
     override fun apply(el: Element, cfg: DomainConfig) {
-        // EN: The <source> belongs to the backend type (file path, TCP host, socket …): it goes
-        //     only when the type changes, so editing the target keeps it.
-        // FR : La <source> dépend du type de backend (chemin de fichier, hôte TCP, socket …) :
-        //      elle n'est retirée que si le type change, modifier la cible la garde.
+        // The <source> belongs to the backend type (file path, TCP host, socket …): it goes
+        // only when the type changes, so editing the target keeps it.
         if (el.attr("type") != type) el.removeChildren("source")
         el.setAttribute("type", type)
         val target = el.ensure("target")
@@ -477,10 +453,8 @@ data class ControllerSettings(val type: String = "usb", val model: String? = "qe
 /** USB redirection: from a SPICE client (`spicevmc`, needs a SPICE display) or a TCP usbredir server. */
 data class RedirdevSettings(val type: String = "spicevmc", val host: String = "localhost", val port: Int = 4000) : DeviceSettings {
     override fun apply(el: Element, cfg: DomainConfig) {
-        // EN: A TCP source is updated in place, so its other settings (mode, tls, <reconnect> …)
-        //     stay; it is rebuilt only when the type changes.
-        // FR : Une source TCP est mise à jour sur place pour garder ses autres réglages (mode,
-        //      tls, <reconnect> …) ; elle n'est reconstruite que si le type change.
+        // A TCP source is updated in place, so its other settings (mode, tls, <reconnect> …)
+        // stay; it is rebuilt only when the type changes.
         if (el.attr("type") != type) el.removeChildren("source")
         el.setAttribute("type", type)
         if (type == "tcp") el.ensure("source").apply {
@@ -512,13 +486,9 @@ data class RngSettings(val device: String = "/dev/urandom") : DeviceSettings {
         val devices = listOf("/dev/urandom", "/dev/random", "/dev/hwrng")
 
         /**
-         * EN: Null for a backend other than `random` (egd, builtin): this form only knows a host
+         * Null for a backend other than `random` (egd, builtin): this form only knows a host
          * device, so it would show "/dev/urandom" and replace the backend when saved. Those RNGs
          * are edited on the XML tab.
-         *
-         * FR : Null pour un backend autre que `random` (egd, builtin) : ce formulaire ne connaît
-         * qu'un périphérique de l'hôte, il afficherait donc « /dev/urandom » et remplacerait le
-         * backend à l'enregistrement. Ces RNG se modifient dans l'onglet XML.
          */
         fun read(el: Element): RngSettings? =
             el.child("backend")?.takeIf { it.attr("model") == "random" }?.let { RngSettings(it.text() ?: "/dev/urandom") }
@@ -548,20 +518,13 @@ data class WatchdogSettings(val model: String = "i6300esb", val action: String =
 data class TpmSettings(val model: String = "tpm-crb", val backend: String = "emulator", val path: String? = null) : DeviceSettings {
     override fun apply(el: Element, cfg: DomainConfig) {
         el.setAttribute("model", model)
-        // EN: The backend is rebuilt only when its type changes. Otherwise it stays as it is: an
-        //     emulated TPM keeps its version and <encryption>, without which its saved state
-        //     (BitLocker keys …) can't be used, and its persistent_state and <active_pcr_banks>.
-        //     A passthrough backend only gets the new device path.
-        // FR : Le backend n'est reconstruit que si son type change. Sinon il reste tel quel : un
-        //      TPM émulé garde sa version et <encryption>, sans lesquelles son état enregistré
-        //      (clés BitLocker …) est inutilisable, ainsi que persistent_state et
-        //      <active_pcr_banks>. Un backend passthrough reçoit seulement le nouveau chemin du
-        //      périphérique.
+        // The backend is rebuilt only when its type changes. Otherwise it stays as it is: an
+        // emulated TPM keeps its version and <encryption>, without which its saved state
+        // (BitLocker keys …) can't be used, and its persistent_state and <active_pcr_banks>.
+        // A passthrough backend only gets the new device path.
         val current = el.child("backend")?.takeIf { it.attr("type") == backend }
         if (current == null) {
-            // EN: In the old backend's place: libvirt's schema wants <backend> before <alias>.
-            // FR : À la place de l'ancien backend : le schéma de libvirt veut <backend> avant
-            //      <alias>.
+            // In the old backend's place: libvirt's schema wants <backend> before <alias>.
             val fresh = Dom.importSnippet(el.ownerDocument, backendXml())
             el.insertBefore(fresh, el.child("backend") ?: el.firstChild)
             el.children("backend").filter { it !== fresh }.forEach { el.removeChild(it) }
@@ -591,9 +554,7 @@ data class FilesystemSettings(
 ) : DeviceSettings {
     override fun apply(el: Element, cfg: DomainConfig) {
         el.setAttribute("type", "mount")
-        // EN: virtiofs only supports passthrough; a 9p share keeps its access mode (mapped, squash).
-        // FR : virtiofs n'accepte que passthrough ; un partage 9p garde son mode d'accès (mapped,
-        //      squash).
+        // virtiofs only supports passthrough; a 9p share keeps its access mode (mapped, squash).
         if (driver == "virtiofs") el.setAttribute("accessmode", "passthrough")
         el.ensure("driver").setAttribute("type", driver)
         el.ensure("source").setAttribute("dir", source)
@@ -629,8 +590,7 @@ data class PanicSettings(val model: String = "isa") : DeviceSettings {
 
 data class VsockSettings(val autoCid: Boolean = true, val cid: Int? = null) : DeviceSettings {
     override fun apply(el: Element, cfg: DomainConfig) {
-        // EN: Keeps virtio-transitional / virtio-non-transitional. FR : Garde
-        //     virtio-transitional / virtio-non-transitional.
+        // Keeps virtio-transitional / virtio-non-transitional.
         el.setAttribute("model", el.attr("model") ?: "virtio")
         el.removeChildren("cid")
         el.appendChild(Dom.importSnippet(el.ownerDocument, cidXml()))
