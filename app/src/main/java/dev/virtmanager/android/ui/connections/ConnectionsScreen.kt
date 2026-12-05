@@ -1,5 +1,6 @@
 package dev.virtmanager.android.ui.connections
 
+import androidx.annotation.StringRes
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -49,9 +50,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.virtmanager.android.R
 import dev.virtmanager.android.data.ConnectionProfile
 import dev.virtmanager.android.data.ConnectionStatus
 import dev.virtmanager.android.data.ThemeMode
@@ -88,14 +91,16 @@ fun ConnectionsScreen(
         modifier = Modifier.nestedScroll(scroll.nestedScrollConnection),
         topBar = {
             LargeTopAppBar(
-                title = { Text("Virtual Machine Manager") },
+                title = { Text(stringResource(R.string.connections_title)) },
                 actions = {
                     Box {
-                        IconButton(onClick = { themeMenu = true }) { Icon(Icons.Outlined.BrightnessMedium, "Theme") }
+                        IconButton(onClick = { themeMenu = true }) {
+                            Icon(Icons.Outlined.BrightnessMedium, stringResource(R.string.connections_theme))
+                        }
                         DropdownMenu(expanded = themeMenu, onDismissRequest = { themeMenu = false }) {
                             ThemeMode.entries.forEach { mode ->
                                 DropdownMenuItem(
-                                    text = { Text(mode.name.lowercase().replaceFirstChar { it.uppercase() }) },
+                                    text = { Text(stringResource(themeLabel(mode))) },
                                     leadingIcon = { RadioButton(selected = theme == mode, onClick = null) },
                                     onClick = { vm.setTheme(mode); themeMenu = false },
                                 )
@@ -110,21 +115,21 @@ fun ConnectionsScreen(
             ExtendedFloatingActionButton(
                 onClick = onAdd,
                 icon = { Icon(Icons.Filled.Add, null) },
-                text = { Text("Add connection") },
+                text = { Text(stringResource(R.string.connections_add)) },
             )
         },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             ErrorBanner(error, onDismiss = { vm.error.value = null })
             val list = profiles
+            val missingJumpHost = stringResource(R.string.connections_missing_jump_host)
             when {
                 list == null -> Unit
                 list.isEmpty() -> EmptyState(
                     icon = Icons.Outlined.Dns,
-                    title = "No connections yet",
-                    message = "Add a libvirt host reachable over SSH. Your phone talks to the host's virsh, " +
-                        "just like virt-manager's qemu+ssh:// connections.",
-                    action = { FilledTonalButton(onClick = onAdd) { Text("Add a host") } },
+                    title = stringResource(R.string.connections_empty_title),
+                    message = stringResource(R.string.connections_empty_message),
+                    action = { FilledTonalButton(onClick = onAdd) { Text(stringResource(R.string.connections_empty_action)) } },
                 )
                 else -> LazyColumn(
                     contentPadding = ListPadding,
@@ -133,7 +138,7 @@ fun ConnectionsScreen(
                     items(list, key = { it.id }) { profile ->
                         ConnectionCard(
                             profile = profile,
-                            via = profile.jumpHostId?.let { id -> list.firstOrNull { it.id == id }?.name ?: "missing jump host" },
+                            via = profile.jumpHostId?.let { id -> list.firstOrNull { it.id == id }?.name ?: missingJumpHost },
                             status = status[profile.id] ?: ConnectionStatus.Disconnected,
                             onOpen = { vm.open(profile) },
                             onDisconnect = { vm.disconnect(profile.id) },
@@ -148,18 +153,19 @@ fun ConnectionsScreen(
 
     passwordFor?.let { req ->
         val hop = req.hop
+        val account = "${hop.username}@${hop.host}"
         PasswordDialog(
-            title = "Connect to ${req.profile.name}",
-            message = (if (hop.id != req.profile.id) "Jump host ${hop.name}: " else "") + "${hop.username}@${hop.host}",
+            title = stringResource(R.string.connections_password_title, req.profile.name),
+            message = if (hop.id != req.profile.id) stringResource(R.string.connections_password_jump_host, hop.name, account) else account,
             onConfirm = { vm.passwordEntered(req, it) },
             onDismiss = { vm.passwordRequest.value = null },
         )
     }
     deleting?.let { p ->
         ConfirmDialog(
-            title = "Delete connection?",
-            message = "\"${p.name}\" and its stored credentials will be removed from this device. Nothing on the host is changed.",
-            confirmLabel = "Delete",
+            title = stringResource(R.string.connections_delete_title),
+            message = stringResource(R.string.connections_delete_message, p.name),
+            confirmLabel = stringResource(R.string.action_delete),
             destructive = true,
             onConfirm = { vm.delete(p); deleting = null },
             onDismiss = { deleting = null },
@@ -194,17 +200,17 @@ private fun ConnectionCard(
             Column(Modifier.weight(1f)) {
                 Text(profile.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(
-                    profile.displayUri + (via?.let { " via $it" } ?: ""),
+                    if (via == null) profile.displayUri else stringResource(R.string.connections_address_via, profile.displayUri, via),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 val (label, color) = when (status) {
-                    ConnectionStatus.Connected -> "Connected" to colors.running
-                    ConnectionStatus.Connecting -> "Connecting…" to colors.paused
+                    ConnectionStatus.Connected -> stringResource(R.string.connections_status_connected) to colors.running
+                    ConnectionStatus.Connecting -> stringResource(R.string.connections_status_connecting) to colors.paused
                     is ConnectionStatus.Failed -> status.message to colors.crashed
-                    ConnectionStatus.Disconnected -> "Not connected" to colors.stopped
+                    ConnectionStatus.Disconnected -> stringResource(R.string.connections_status_not_connected) to colors.stopped
                 }
                 Text(label, style = MaterialTheme.typography.labelMedium, color = color, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -212,22 +218,22 @@ private fun ConnectionCard(
                 CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.5.dp)
             }
             Box {
-                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, "More") }
+                IconButton(onClick = { menu = true }) { Icon(Icons.Outlined.MoreVert, stringResource(R.string.action_more)) }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     if (status == ConnectionStatus.Connected) {
                         DropdownMenuItem(
-                            text = { Text("Disconnect") },
+                            text = { Text(stringResource(R.string.connections_disconnect)) },
                             leadingIcon = { Icon(Icons.Outlined.LinkOff, null) },
                             onClick = { menu = false; onDisconnect() },
                         )
                     }
                     DropdownMenuItem(
-                        text = { Text("Edit") },
+                        text = { Text(stringResource(R.string.action_edit)) },
                         leadingIcon = { Icon(Icons.Outlined.Edit, null) },
                         onClick = { menu = false; onEdit() },
                     )
                     DropdownMenuItem(
-                        text = { Text("Delete") },
+                        text = { Text(stringResource(R.string.action_delete)) },
                         leadingIcon = { Icon(Icons.Outlined.Delete, null) },
                         onClick = { menu = false; onDelete() },
                     )
@@ -235,4 +241,12 @@ private fun ConnectionCard(
             }
         }
     }
+}
+
+/** The label of [mode] in the theme menu. */
+@StringRes
+private fun themeLabel(mode: ThemeMode): Int = when (mode) {
+    ThemeMode.SYSTEM -> R.string.theme_system
+    ThemeMode.LIGHT -> R.string.theme_light
+    ThemeMode.DARK -> R.string.theme_dark
 }

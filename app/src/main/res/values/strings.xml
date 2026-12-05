@@ -1,3 +1,52 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Virt Manager</string>
+    <!-- The app's name is not translated. -->
+    <string name="app_name" translatable="false">Virt Manager</string>
+
+    <!-- Shared actions -->
+    <string name="action_cancel">Cancel</string>
+    <string name="action_ok">OK</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_edit">Edit</string>
+    <!-- Content description of an overflow menu button. -->
+    <string name="action_more">More</string>
+    <string name="action_dismiss">Dismiss</string>
+
+    <!-- Shared dialogs (ui/components/Dialogs.kt) -->
+    <string name="password_label">Password</string>
+    <string name="password_connect">Connect</string>
+    <string name="host_key_unknown_title">Unknown host</string>
+    <string name="host_key_changed_title">Host key changed!</string>
+    <!-- %1$s: host and port, e.g. "192.168.1.10:22". %2$s: a shell command, kept as is. -->
+    <string name="host_key_unknown_message">The authenticity of %1$s can\'t be established. Compare the fingerprint with the output of \"%2$s\" on the host.</string>
+    <!-- %1$s: host and port, e.g. "192.168.1.10:22". -->
+    <string name="host_key_changed_message">The host key for %1$s differs from the one saved earlier. Someone could be intercepting the connection, or the host was reinstalled.</string>
+    <string name="host_key_trust">Trust</string>
+    <string name="host_key_trust_new">Trust new key</string>
+
+    <!-- Connections screen (ui/connections/ConnectionsScreen.kt) -->
+    <string name="connections_title">Virtual Machine Manager</string>
+    <string name="connections_theme">Theme</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_dark">Dark</string>
+    <string name="connections_add">Add connection</string>
+    <string name="connections_empty_title">No connections yet</string>
+    <string name="connections_empty_message">Add a libvirt host reachable over SSH. Your phone talks to the host\'s virsh, just like virt-manager\'s qemu+ssh:// connections.</string>
+    <string name="connections_empty_action">Add a host</string>
+    <!-- %1$s: the connection's address. %2$s: the name of the jump host it goes through. -->
+    <string name="connections_address_via">%1$s via %2$s</string>
+    <!-- Shown instead of the jump host's name when that profile was deleted. -->
+    <string name="connections_missing_jump_host">missing jump host</string>
+    <string name="connections_status_connected">Connected</string>
+    <string name="connections_status_connecting">Connecting…</string>
+    <string name="connections_status_not_connected">Not connected</string>
+    <string name="connections_disconnect">Disconnect</string>
+    <!-- %1$s: the connection's name. -->
+    <string name="connections_password_title">Connect to %1$s</string>
+    <!-- %1$s: the jump host's name. %2$s: user@host, kept as is. -->
+    <string name="connections_password_jump_host">Jump host %1$s: %2$s</string>
+    <string name="connections_delete_title">Delete connection?</string>
+    <!-- %1$s: the connection's name. -->
+    <string name="connections_delete_message">\"%1$s\" and its stored credentials will be removed from this device. Nothing on the host is changed.</string>
 </resources>
