@@ -162,28 +162,29 @@ class SshSession private constructor(
      * A connection to [host]:[port] as seen from the SSH server, over a "direct-tcpip" channel.
      * Unlike a local port forward, no other app on the device can reach it.
      */
-    suspend fun openStream(host: String, port: Int): TcpChannel = withContext(Dispatchers.IO) {
-        open(JschTcpChannel(session.getStreamForwarder(host, port) as ChannelDirectTCPIP), "$host:$port")
-    }
+    suspend fun openStream(host: String, port: Int): TcpChannel =
+        open(JschTcpChannel(session.getStreamForwarder(host, port) as ChannelDirectTCPIP), "$host:$port", socket = false)
 
     /** Like [openStream], to a UNIX socket on the server (needs AllowStreamLocalForwarding). */
-    suspend fun openSocketStream(socketPath: String): TcpChannel = withContext(Dispatchers.IO) {
+    suspend fun openSocketStream(socketPath: String): TcpChannel {
         val channel = session.openChannel("direct-streamlocal@openssh.com") as ChannelDirectStreamLocal
         channel.socketPath = socketPath
-        open(JschTcpChannel(channel), socketPath)
+        return open(JschTcpChannel(channel), socketPath, socket = true)
     }
 
-    private fun open(channel: TcpChannel, target: String): TcpChannel {
-        val reason = channel.open(15_000) ?: return channel
-        channel.close()
-        throw IOException(
-            when (reason) {
-                1 -> "The SSH server doesn't allow forwarding to $target (AllowTcpForwarding / AllowStreamLocalForwarding in sshd_config)"
-                2 -> "The SSH server can't connect to $target"
-                -2 -> "The SSH connection was closed"
-                else -> "The SSH server didn't open a channel to $target"
-            },
-        )
+    /**
+     * Opens [channel] on IO. On a refusal, an error or the caller's cancellation (withContext
+     * would otherwise drop the open channel) it is closed again, on IO since closing writes to
+     * the network.
+     */
+    private suspend fun open(channel: TcpChannel, target: String, socket: Boolean): TcpChannel {
+        try {
+            val reason = withContext(Dispatchers.IO) { channel.open(15_000) } ?: return channel
+            throw IOException(channelFailure(target, socket, reason))
+        } catch (t: Throwable) {
+            withContext(NonCancellable + Dispatchers.IO) { runCatching { channel.close() } }
+            throw t
+        }
     }
 
     /** Forwards a free local port to [remoteHost]:[remotePort] as seen from the SSH server. */
@@ -283,6 +284,18 @@ internal suspend fun <T : Any> openOnIo(close: (T) -> Unit, open: () -> T): T {
  * password ends with JSch's "Auth cancel" instead, which the app reads as an authentication
  * failure and asks for the password again.
  */
+/** Why the SSH server didn't open a channel to [target]; [reason] as from [TcpChannel.open]. */
+internal fun channelFailure(target: String, socket: Boolean, reason: Int): String = when {
+    reason == -1 -> "The SSH server didn't open a channel to $target in time"
+    reason == -2 -> "The SSH connection was closed"
+    // OpenSSH answers "connect failed" both for a missing socket and AllowStreamLocalForwarding no.
+    socket && (reason == 1 || reason == 2) ->
+        "The SSH server can't open the socket $target (missing, or AllowStreamLocalForwarding is off in sshd_config)"
+    reason == 1 -> "The SSH server doesn't allow TCP forwarding (AllowTcpForwarding in sshd_config)"
+    reason == 2 -> "The SSH server can't connect to $target"
+    else -> "The SSH server refused the channel to $target (reason $reason)"
+}
+
 internal class TargetUserInfo(private val target: SshTarget) : UserInfo {
     override fun getPassphrase() = target.keyPassphrase
     override fun getPassword() = target.password
