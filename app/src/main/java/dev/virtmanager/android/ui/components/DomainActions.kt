@@ -22,8 +22,18 @@ enum class DomainAction(
     START("Start", Icons.Outlined.PlayArrow, run = { startWithNetworks(it) }),
     RESUME("Resume", Icons.Outlined.PlayArrow, run = { resume(it) }),
     PAUSE("Pause", Icons.Outlined.Pause, run = { suspend(it) }),
-    SHUTDOWN("Shut down", Icons.Outlined.PowerSettingsNew, run = { shutdown(it) }),
-    REBOOT("Reboot", Icons.Outlined.RestartAlt, run = { reboot(it) }),
+    // Shut down and Reboot are confirmed like Reset and Force off. Shut down is the primary
+    // button of a running VM's card, so one stray tap must not stop a production guest.
+    SHUTDOWN(
+        "Shut down", Icons.Outlined.PowerSettingsNew,
+        confirm = "The guest is asked to shut down. Its services stay unavailable until it is started again.",
+        run = { shutdown(it) },
+    ),
+    REBOOT(
+        "Reboot", Icons.Outlined.RestartAlt,
+        confirm = "The guest is asked to restart. Its services are unavailable while it reboots.",
+        run = { reboot(it) },
+    ),
     RESET(
         "Reset", Icons.Outlined.Replay,
         confirm = "Resetting is like pressing the reset button: unsaved data in the guest may be lost.",
