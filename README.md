@@ -190,6 +190,13 @@ app/src/main/java/dev/virtmanager/android/
   `virsh` and SSH access (exactly what `qemu+ssh://` in virt-manager needs as well).
 - Migration and device hot-plug are not implemented yet.
 
+## Contributors
+
+- [2eno](https://github.com/2eno): maintainer
+- [lexo13](https://github.com/lexo13): code review (#2); confirmations for disruptive actions,
+  safe external snapshots, device forms that keep what they don't edit, robust SSH connections
+  (#3–#6), and the cancellation-safe console channel (#7)
+
 ## License
 
 GPL-2.0-or-later, like virt-manager: you may redistribute and/or modify this app under the
