@@ -319,12 +319,12 @@ class VmDetailViewModel(
     /**
      * virt-manager's "Cancel installation": removes the VM and the disk images it was given,
      * read from the saved configuration now (disks may have been added while customizing).
-     * Images another VM also uses, and install media, are kept.
+     * Images another VM also uses or may use, and install media, are kept.
      */
     fun cancelInstallation() = viewModelScope.launch {
         _state.update { it.copy(busy = true, error = null) }
         val paths = try {
-            virsh().deletionCandidates(name).filter { it.sharedWith.isEmpty() }.map { it.path }
+            virsh().deletionCandidates(name).filterNot { it.keptByDefault }.map { it.path }
         } catch (t: Throwable) {
             _state.update { it.copy(error = ConnectionManager.friendly(t), busy = false) }
             return@launch
