@@ -206,6 +206,28 @@ data class SnapshotFiles(
     val media: Map<String, String> = emptyMap(),
 )
 
+/** What a domain XML says about the files behind one disk, from [Parsers.parseDiskFiles]. */
+data class DiskFiles(
+    /**
+     * The disk's file, block device, "pool/volume" or network image name, then the backing
+     * files the XML lists, in chain order.
+     */
+    val files: List<String>,
+    /** The format each of [files] is read as (`qcow2`, `raw`…), null where the XML doesn't say. */
+    val formats: List<String?>,
+    /** Whether the XML says nothing lies below the last of [files] (an empty `<backingStore/>`). */
+    val ended: Boolean,
+    /** A volume disk's pool and volume name: its XML doesn't give its path. */
+    val volume: Pair<String, String>?,
+)
+
+/**
+ * A storage volume from `virsh vol-dumpxml`: its path, the format libvirt found in it (none
+ * for a volume whose content libvirt doesn't read, like a logical volume), and the file
+ * directly below it.
+ */
+data class VolumeBacking(val path: String, val format: String?, val backing: String?, val backingFormat: String?)
+
 class VirshException(message: String) : Exception(message)
 
 /**

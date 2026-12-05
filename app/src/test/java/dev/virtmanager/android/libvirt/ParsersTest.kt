@@ -296,4 +296,193 @@ class ParsersTest {
         assertEquals(1L, Parsers.toKiB(1024, "bytes"))
         assertEquals(1024L * 1024, Parsers.toKiB(1, "G"))
     }
+
+    // Disks of a VM seen with libvirt 8.0.0 while it ran (live XML), then in its saved
+    // configuration: vda is a linked clone of a clone, vdb a pool volume whose backing file was
+    // given as "../base.qcow2" from a subdirectory, vdc a raw image.
+    private val runningDisks = """
+        <domain type='qemu'><name>clone</name><devices>
+        <disk type='file' device='disk'>
+          <driver name='qemu' type='qcow2'/>
+          <source file='/var/lib/libvirt/images/clone2.qcow2' index='3'/>
+          <backingStore type='file' index='5'>
+            <format type='qcow2'/>
+            <source file='/var/lib/libvirt/images/clone-rel.qcow2'/>
+            <backingStore type='file' index='6'>
+              <format type='qcow2'/>
+              <source file='/var/lib/libvirt/images/base.qcow2'/>
+              <backingStore/>
+            </backingStore>
+          </backingStore>
+          <target dev='vda' bus='virtio'/>
+          <alias name='virtio-disk0'/>
+          <address type='pci' domain='0x0000' bus='0x00' slot='0x02' function='0x0'/>
+        </disk>
+        <disk type='volume' device='disk'>
+          <driver name='qemu' type='qcow2'/>
+          <source pool='img' volume='clone-dot.qcow2' index='2'/>
+          <backingStore type='file' index='4'>
+            <format type='qcow2'/>
+            <source file='/var/lib/libvirt/images/sub/../base.qcow2'/>
+            <backingStore/>
+          </backingStore>
+          <target dev='vdb' bus='virtio'/>
+          <alias name='virtio-disk1'/>
+          <address type='pci' domain='0x0000' bus='0x00' slot='0x03' function='0x0'/>
+        </disk>
+        <disk type='file' device='disk'>
+          <driver name='qemu' type='raw'/>
+          <source file='/var/lib/libvirt/images/raw.img' index='1'/>
+          <backingStore/>
+          <target dev='vdc' bus='virtio'/>
+          <alias name='virtio-disk2'/>
+          <address type='pci' domain='0x0000' bus='0x00' slot='0x04' function='0x0'/>
+        </disk>
+        </devices></domain>
+    """.trimIndent()
+
+    private val savedDisks = """
+        <domain type='qemu'><name>clone</name><devices>
+        <disk type='file' device='disk'>
+          <driver name='qemu' type='qcow2'/>
+          <source file='/var/lib/libvirt/images/clone2.qcow2'/>
+          <target dev='vda' bus='virtio'/>
+          <address type='pci' domain='0x0000' bus='0x00' slot='0x02' function='0x0'/>
+        </disk>
+        <disk type='volume' device='disk'>
+          <driver name='qemu' type='qcow2'/>
+          <source pool='img' volume='clone-dot.qcow2'/>
+          <target dev='vdb' bus='virtio'/>
+          <address type='pci' domain='0x0000' bus='0x00' slot='0x03' function='0x0'/>
+        </disk>
+        <disk type='file' device='disk'>
+          <driver name='qemu' type='raw'/>
+          <source file='/var/lib/libvirt/images/raw.img'/>
+          <target dev='vdc' bus='virtio'/>
+          <address type='pci' domain='0x0000' bus='0x00' slot='0x04' function='0x0'/>
+        </disk>
+        </devices></domain>
+    """.trimIndent()
+
+    private val img = "/var/lib/libvirt/images"
+
+    @Test fun diskFilesOfARunningVmListWholeChains() {
+        assertEquals(
+            listOf(
+                DiskFiles(listOf("$img/clone2.qcow2", "$img/clone-rel.qcow2", "$img/base.qcow2"), listOf("qcow2", "qcow2", "qcow2"), true, null),
+                DiskFiles(listOf("img/clone-dot.qcow2", "$img/sub/../base.qcow2"), listOf("qcow2", "qcow2"), true, "img" to "clone-dot.qcow2"),
+                DiskFiles(listOf("$img/raw.img"), listOf("raw"), true, null),
+            ),
+            Parsers.parseDiskFiles(runningDisks),
+        )
+    }
+
+    @Test fun diskFilesOfASavedConfigurationLeaveChainsOpen() {
+        assertEquals(
+            listOf(
+                DiskFiles(listOf("$img/clone2.qcow2"), listOf("qcow2"), false, null),
+                DiskFiles(listOf("img/clone-dot.qcow2"), listOf("qcow2"), false, "img" to "clone-dot.qcow2"),
+                DiskFiles(listOf("$img/raw.img"), listOf("raw"), false, null),
+            ),
+            Parsers.parseDiskFiles(savedDisks),
+        )
+    }
+
+    @Test fun diskFilesOfOtherKindsOfDisks() {
+        val xml = """
+            <domain type='kvm'><name>vm</name><devices>
+              <disk type='file' device='cdrom'><driver name='qemu' type='raw'/><target dev='sda' bus='sata'/></disk>
+              <disk type='block' device='disk'><driver name='qemu' type='qcow2'/><source dev='/dev/vg/vm'/><target dev='vda'/></disk>
+              <disk type='network' device='disk'><driver name='qemu' type='raw'/><source protocol='rbd' name='rbd/img'/><target dev='vdb'/></disk>
+              <disk type='file' device='disk'><source file='/srv/xen.img'/><target dev='xvda'/></disk>
+              <disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='/srv/top.qcow2'/>
+                <backingStore type='file'><format type='qcow2'/><source file='/srv/mid.qcow2'/></backingStore>
+                <target dev='vdc'/></disk>
+              <disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='/srv/over.qcow2'/>
+                <backingStore type='file'><format type='raw'/><source file='/srv/base.img'/></backingStore>
+                <target dev='vdd'/></disk>
+              <disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='/srv/alone.qcow2'/>
+                <backingStore/><target dev='vde'/></disk>
+            </devices></domain>
+        """.trimIndent()
+        assertEquals(
+            listOf(
+                // The empty CD-ROM has no file and is left out.
+                DiskFiles(listOf("/dev/vg/vm"), listOf("qcow2"), false, null),
+                DiskFiles(listOf("rbd/img"), listOf("raw"), false, null),
+                // No format given (a hypervisor other than QEMU).
+                DiskFiles(listOf("/srv/xen.img"), listOf(null), false, null),
+                // A saved configuration may list part of a chain without saying where it ends.
+                DiskFiles(listOf("/srv/top.qcow2", "/srv/mid.qcow2"), listOf("qcow2", "qcow2"), false, null),
+                DiskFiles(listOf("/srv/over.qcow2", "/srv/base.img"), listOf("qcow2", "raw"), false, null),
+                DiskFiles(listOf("/srv/alone.qcow2"), listOf("qcow2"), true, null),
+            ),
+            Parsers.parseDiskFiles(xml),
+        )
+    }
+
+    @Test fun volumeBacking() {
+        // virsh vol-dumpxml on libvirt 8.0.0: the backing file is kept as libvirt resolved it
+        // from the overlay's directory, not cleaned up.
+        val xml = """
+            <volume type='file'>
+              <name>clone-dot.qcow2</name>
+              <key>/var/lib/libvirt/images/clone-dot.qcow2</key>
+              <capacity unit='bytes'>67108864</capacity>
+              <allocation unit='bytes'>200704</allocation>
+              <physical unit='bytes'>196616</physical>
+              <target>
+                <path>/var/lib/libvirt/images/clone-dot.qcow2</path>
+                <format type='qcow2'/>
+                <permissions>
+                  <mode>0644</mode>
+                  <owner>1000</owner>
+                  <group>1000</group>
+                </permissions>
+                <timestamps>
+                  <atime>1796459340.951586065</atime>
+                  <mtime>1796459336.699603308</mtime>
+                  <ctime>1796459336.699603308</ctime>
+                  <btime>0</btime>
+                </timestamps>
+                <compat>1.1</compat>
+                <clusterSize unit='B'>65536</clusterSize>
+                <features/>
+              </target>
+              <backingStore>
+                <path>/var/lib/libvirt/images/sub/../base.qcow2</path>
+                <format type='qcow2'/>
+                <permissions>
+                  <mode>0644</mode>
+                  <owner>1000</owner>
+                  <group>1000</group>
+                </permissions>
+                <timestamps>
+                  <atime>1796459326.194645908</atime>
+                  <mtime>1796459326.191645920</mtime>
+                  <ctime>1796459326.191645920</ctime>
+                  <btime>0</btime>
+                </timestamps>
+              </backingStore>
+            </volume>
+        """.trimIndent()
+        assertEquals(
+            VolumeBacking("$img/clone-dot.qcow2", "qcow2", "$img/sub/../base.qcow2", "qcow2"),
+            Parsers.parseVolumeBacking(xml),
+        )
+        val base = "<volume type='file'><name>base.qcow2</name><target><path>$img/base.qcow2</path><format type='qcow2'/></target></volume>"
+        assertEquals(VolumeBacking("$img/base.qcow2", "qcow2", null, null), Parsers.parseVolumeBacking(base))
+        // libvirt's logical pool writes no format: it doesn't read what a logical volume holds.
+        val lv = "<volume type='block'><name>vm</name><key>abc</key><target><path>/dev/vg/vm</path></target></volume>"
+        assertEquals(VolumeBacking("/dev/vg/vm", null, null, null), Parsers.parseVolumeBacking(lv))
+        assertEquals(null, Parsers.parseVolumeBacking("<volume type='file'><name>x</name></volume>"))
+    }
+
+    @Test fun pathsAreCleanedUpWithoutTheHost() {
+        assertEquals("$img/base.qcow2", normalizePath("$img/sub/../base.qcow2"))
+        assertEquals("/a/b", normalizePath("//a/./b/"))
+        assertEquals("/b", normalizePath("/../a/../../b"))
+        assertEquals("/", normalizePath("/"))
+        assertEquals("pool/vol.qcow2", normalizePath("pool/vol.qcow2"))
+    }
 }
