@@ -387,11 +387,26 @@ class VirshClient(
     enum class SnapshotKind { INTERNAL, EXTERNAL, DISKS_ONLY }
 
     /**
+     * Thrown by [createSnapshot] instead of taking an external snapshot that could not be
+     * reverted safely. Nothing has been created on the host when it is thrown.
+     *
+     * @property disks targets of the writable disks the snapshot would have left out (vdb,
+     *   sdc...); empty when the refusal is due to the host's libvirt (too old, or not checkable).
+     */
+    class SnapshotRefusedException(message: String, val disks: List<String> = emptyList()) : Exception(message)
+
+    /**
      * Takes a snapshot like virt-manager: internal (inside the qcow2 images) where libvirt
      * allows it, else external. Internal ones are impossible for running UEFI VMs whose NVRAM
      * isn't qcow2, which is libvirt's default; then the disks get overlay files and the memory
      * goes to a file next to the first disk. A VM with passed-through PCI devices (VFIO) can't
      * have its memory saved at all, so it gets the disks only, as after a power cut.
+     * An external snapshot is only taken if the host's libvirt can revert it (9.9.0 or later)
+     * and every writable disk can be part of it (see [externalSnapshotArgs]).
+     *
+     * @throws SnapshotRefusedException when an external snapshot is needed but couldn't be
+     *   reverted safely; nothing is created.
+     * @throws VirshException when virsh fails.
      */
     suspend fun createSnapshot(name: String, snapshot: String, description: String?): SnapshotKind {
         val base = mutableListOf("snapshot-create-as", name, snapshot)
@@ -403,6 +418,15 @@ class VirshClient(
             if (!isInternalSnapshotUnsupported(e.message)) throw e
         }
         val def = Parsers.parseDomainXml(dumpXml(name))
+        // libvirt creates external snapshots that it can only revert since 9.9.0, so check
+        // before creating anything.
+        if (!Parsers.supportsExternalSnapshots(virsh("capabilities"), def.arch)) {
+            throw SnapshotRefusedException(
+                "Snapshot not created: libvirt can't take an internal snapshot of this VM, and the host " +
+                    "doesn't report that it can revert external snapshots (<externalSnapshot/> in virsh capabilities). " +
+                    "Reverting them needs libvirt 9.9.0 or later.",
+            )
+        }
         val running = runCatching { domInfo(name).state.isActive }.getOrDefault(false)
         if (running) {
             try {
@@ -418,11 +442,34 @@ class VirshClient(
 
     // --- Snapshots helpers ---------------------------------------------------------------
 
-    /** Arguments for an external snapshot: file disks get overlays, other devices are skipped. */
+    /**
+     * Arguments for an external snapshot. Hard disks given by a file path get overlay files.
+     * CD-ROMs, read-only disks and empty floppy drives are left out: the guest can't change them.
+     * Any other writable disk (LVM or ZFS block device, pool volume, network disk, LUN, floppy
+     * image) can't get an overlay here, and leaving it out would make reverting unsafe: the
+     * saved memory and the other disks would be paired with that disk's newer contents. Such a
+     * VM is refused instead.
+     *
+     * @throws SnapshotRefusedException if writable disks would be left out; it lists their
+     *   targets.
+     */
     internal fun externalSnapshotArgs(base: List<String>, def: DomainDefinition, name: String, snapshot: String, withMemory: Boolean): List<String> {
         val args = base.toMutableList()
         val disks = def.disks.filter { it.target != null }
         val withOverlay = disks.filter { it.device == "disk" && !it.readOnly && it.type == "file" && it.source != null }
+        val unchangeable = disks.filter { it.device == "cdrom" || it.readOnly || (it.device == "floppy" && it.source == null) }
+        val leftOut = disks.filter { it !in withOverlay && it !in unchangeable }
+        if (leftOut.isNotEmpty()) {
+            val which = (if (leftOut.size == 1) "disk " else "disks ") +
+                leftOut.joinToString(", ") { d -> d.target + (d.source?.let { " ($it)" } ?: "") }
+            throw SnapshotRefusedException(
+                "Snapshot not created: libvirt can't take an internal snapshot of this VM, and an external one would " +
+                    "leave out the writable $which. Only hard disks given by a file path can be part of it, not block " +
+                    "devices (LVM, ZFS), pool volumes, network disks or floppy images. Reverting to it would mix older " +
+                    "and newer disk contents.",
+                leftOut.map { it.target!! },
+            )
+        }
         if (withMemory) {
             val dir = withOverlay.firstOrNull()?.source?.substringBeforeLast('/') ?: "/var/lib/libvirt/qemu/snapshot"
             args += listOf("--memspec", "file=$dir/$name-$snapshot.mem,snapshot=external")

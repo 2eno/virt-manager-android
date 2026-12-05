@@ -24,6 +24,11 @@ class DeleteDomainTest {
 
     private val shutOff = "Id: -\nName: web\nState: shut off\n"
 
+    // What `virsh capabilities` reports on libvirt 9.9.0 or later: external snapshots can
+    // be reverted.
+    private val externalSnapshotCaps = "<capabilities><guest><os_type>hvm</os_type><arch name='x86_64'/>" +
+        "<features><disksnapshot default='on' toggle='no'/><externalSnapshot/></features></guest></capabilities>"
+
     @Test fun undefineDropsUnsupportedFlagsStepByStep() = runBlocking {
         val host = FakeHost(
             "--tpm" to err("command 'undefine' doesn't support option --tpm"),
@@ -141,6 +146,7 @@ class DeleteDomainTest {
             </devices></domain>
         """.trimIndent()
         val host = FakeHost(
+            "capabilities" to ok(externalSnapshotCaps),
             "--memspec" to ok(),
             "snapshot-create-as" to err("Operation not supported: internal snapshots of a VM with pflash based firmware require QCOW2 nvram format"),
             "dumpxml" to ok(xml),
@@ -156,6 +162,7 @@ class DeleteDomainTest {
         val xml = "<domain type='kvm'><name>vm</name><devices><disk type='file' device='disk'><source file='/pool/vm.qcow2'/>" +
             "<target dev='vda' bus='virtio'/></disk></devices></domain>"
         val host = FakeHost(
+            "capabilities" to ok(externalSnapshotCaps),
             "--disk-only" to ok(),
             "--memspec" to err("Requested operation is not valid: cannot migrate domain: 0000:03:00.0: VFIO migration is not supported in kernel"),
             "snapshot-create-as" to err("Operation not supported: internal snapshots of a VM with pflash based firmware require QCOW2 nvram format"),
