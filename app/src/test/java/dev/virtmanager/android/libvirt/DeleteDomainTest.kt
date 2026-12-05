@@ -23,6 +23,8 @@ class DeleteDomainTest {
     private fun err(msg: String) = ExecResult(1, "", "error: $msg\n")
 
     private val shutOff = "Id: -\nName: web\nState: shut off\n"
+    private val webUuid = "6695eb01-f6a4-8304-79aa-97f2502e193f"
+    private val dbUuid = "3f8ef90d-15b3-4147-9701-aff66e41f082"
 
     // What `virsh capabilities` reports on libvirt 9.9.0 or later: external snapshots can
     // be reverted.
@@ -107,8 +109,8 @@ class DeleteDomainTest {
         val host = FakeHost(
             "dumpxml --inactive --security-info web" to ok(web),
             "vol-path --pool fast data.qcow2" to ok("/fast/data.qcow2\n"),
-            "list --all --name" to ok("web\ndb\n"),
-            "dumpxml --inactive db" to ok("$db\n__VMA_SEP__"),
+            "list --all --uuid --name" to ok("$webUuid web\n$dbUuid db\n"),
+            "dumpxml --inactive $dbUuid" to ok("$db\n__VMA_SEP__"),
         )
         val c = VirshClient(host, "qemu:///system").deletionCandidates("web")
         assertEquals(
