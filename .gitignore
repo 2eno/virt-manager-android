@@ -13,3 +13,4 @@
 *.keystore
 !debug.keystore
 .kotlin/
+graphify-out/
