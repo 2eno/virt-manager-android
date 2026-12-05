@@ -189,3 +189,10 @@ app/src/main/java/dev/virtmanager/android/
 - Talks to libvirt via `virsh` rather than the libvirt RPC protocol, so the host needs
   `virsh` and SSH access (exactly what `qemu+ssh://` in virt-manager needs as well).
 - Migration and device hot-plug are not implemented yet.
+
+## License
+
+GPL-2.0-or-later, like virt-manager: you may redistribute and/or modify this app under the
+terms of the GNU General Public License as published by the Free Software Foundation, either
+version 2 of the License, or (at your option) any later version. See [LICENSE](LICENSE).
+Contributions are welcome and are accepted under the same license.
