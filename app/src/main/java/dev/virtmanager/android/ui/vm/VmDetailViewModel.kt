@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -106,16 +107,24 @@ class VmDetailViewModel(
             _state.update { it.copy(stats = stats, metrics = metrics, info = info) }
             // Live XML changes when a VM starts (VNC port, interface targets) — refresh it.
             if (previousState != null && stats != null && previousState != stats.state) reloadDefinition()
+        } catch (e: CancellationException) {
+            throw e // polling stopped mid-call: not an error to show
         } catch (t: Throwable) {
             _state.update { it.copy(error = ConnectionManager.friendly(t)) }
         }
     }
 
+    // Reloads can overlap (start, after an action, state change): only the newest one counts.
+    private var definitionRequest = 0
+
     fun reloadDefinition() = viewModelScope.launch {
+        val mine = ++definitionRequest
         try {
             val xml = virsh().dumpXml(name)
             val def = Parsers.parseDomainXml(xml)
-            _state.update { it.copy(xml = xml, definition = def, customizing = def.setupPending) }
+            if (mine == definitionRequest) _state.update { it.copy(xml = xml, definition = def, customizing = def.setupPending) }
+        } catch (e: CancellationException) {
+            throw e
         } catch (t: Throwable) {
             _state.update { it.copy(error = ConnectionManager.friendly(t)) }
         }

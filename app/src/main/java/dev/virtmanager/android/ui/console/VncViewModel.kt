@@ -77,6 +77,7 @@ class VncViewModel(
                 override fun close() = channel.close()
             }
             val c = RfbClient({ transport }, password, listener(++generation))
+            client?.close() // a quick second reconnect() must not leave the first client running
             client = c
             thread(name = "vnc-$vmName", isDaemon = true) { c.run() }
         } catch (t: Throwable) {

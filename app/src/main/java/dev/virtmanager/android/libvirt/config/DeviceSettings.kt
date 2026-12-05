@@ -166,10 +166,13 @@ data class InterfaceSettings(
             if (before?.kind != kind) el.removeChildren("target")
             sourceElement(el)?.let { el.insertBefore(it, el.child("mac")?.nextSibling ?: el.firstChild) }
         }
-        val m = el.ensure("model")
-        if (m.attr("type") != model) {
-            m.setAttribute("type", model)
-            el.removeChildren("address")
+        // No <model> reads as the form's default: leave it unwritten unless the user picks another.
+        if (el.child("model") != null || model != "virtio") {
+            val m = el.ensure("model")
+            if (m.attr("type") != model) {
+                m.setAttribute("type", model)
+                el.removeChildren("address")
+            }
         }
         if (mac.isNullOrBlank()) el.removeChildren("mac") else el.ensure("mac").setAttribute("address", mac.lowercase())
         if (linkUp) el.removeChildren("link") else el.ensure("link").setAttribute("state", "down")

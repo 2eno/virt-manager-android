@@ -186,7 +186,7 @@ class DomainConfig private constructor(internal val doc: Document) {
         set(v) {
             val cpu = root.ensure("cpu")
             if (v.isNullOrBlank()) cpu.removeChildren("model")
-            else cpu.ensure("model").apply { setText(v); setAttribute("fallback", "allow") }
+            else cpu.ensure("model").apply { setText(v); if (attr("fallback") == null) setAttribute("fallback", "allow") }
         }
 
     var topology: CpuTopology?

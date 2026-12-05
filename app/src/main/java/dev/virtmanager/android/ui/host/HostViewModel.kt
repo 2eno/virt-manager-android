@@ -17,7 +17,10 @@ import dev.virtmanager.android.libvirt.StorageVolume
 import dev.virtmanager.android.libvirt.VirshClient
 import dev.virtmanager.android.libvirt.VirtualNetwork
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -99,10 +102,15 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
         pollJob = null
     }
 
-    private suspend fun poll() {
+    // Polls come from the loop and from every action; one at a time, so that an older answer
+    // can't overwrite a newer one and the tracker doesn't see two samples a few ms apart.
+    private val pollLock = Mutex()
+
+    private suspend fun poll() = pollLock.withLock {
         try {
+            val sentAt = System.nanoTime()
             val snap = conn().virsh.pollHost()
-            val metrics = tracker.update(snap.domains, System.nanoTime())
+            val metrics = tracker.update(snap.domains, sentAt)
             snap.cpu?.let(cpuTracker::update)
             _state.update { s ->
                 s.copy(
@@ -120,10 +128,12 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
                 )
             }
             pollFailed = false
+        } catch (e: CancellationException) {
+            throw e // the screen went away mid-poll: not an error to show
         } catch (t: Throwable) {
             pollFailed = true
             _state.update { it.copy(loading = false, error = ConnectionManager.friendly(t)) }
-            return
+            return@withLock
         }
         refreshPendingSetups()
     }

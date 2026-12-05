@@ -11,7 +11,8 @@ enum class DomainState(val code: Int, val label: String) {
     CRASHED(6, "Crashed"),
     PM_SUSPENDED(7, "Suspended");
 
-    val isActive: Boolean get() = this == RUNNING || this == BLOCKED || this == PAUSED || this == SHUTTING_DOWN || this == PM_SUSPENDED
+    /** Whether libvirt still has the domain as active (it has an id); a crashed one is until destroyed. */
+    val isActive: Boolean get() = this == RUNNING || this == BLOCKED || this == PAUSED || this == SHUTTING_DOWN || this == PM_SUSPENDED || this == CRASHED
 
     companion object {
         fun fromCode(code: Int?): DomainState = entries.firstOrNull { it.code == code } ?: NO_STATE
