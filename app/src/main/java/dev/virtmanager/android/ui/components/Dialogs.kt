@@ -21,31 +21,39 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import dev.virtmanager.android.R
 import dev.virtmanager.android.data.HostKeyPrompt
 import dev.virtmanager.android.ui.theme.MonoStyle
+
+/**
+ * The command that prints the host's ed25519 key fingerprint, for the user to compare with the
+ * one shown. It is passed to the translated message as an argument, so that no translation can
+ * change it.
+ */
+private const val HOST_KEY_FINGERPRINT_COMMAND = "ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub"
 
 @Composable
 fun HostKeyDialog(prompt: HostKeyPrompt) {
     AlertDialog(
         onDismissRequest = {},
         icon = { Icon(if (prompt.changed) Icons.Outlined.GppMaybe else Icons.Outlined.Fingerprint, null) },
-        title = { Text(if (prompt.changed) "Host key changed!" else "Unknown host") },
+        title = { Text(stringResource(if (prompt.changed) R.string.host_key_changed_title else R.string.host_key_unknown_title)) },
         text = {
             Column {
                 prompt.hop?.let {
                     Text(it, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.height(8.dp))
                 }
+                val address = "${prompt.host}:${prompt.port}"
                 Text(
                     if (prompt.changed)
-                        "The host key for ${prompt.host}:${prompt.port} differs from the one saved earlier. " +
-                            "Someone could be intercepting the connection, or the host was reinstalled."
+                        stringResource(R.string.host_key_changed_message, address)
                     else
-                        "The authenticity of ${prompt.host}:${prompt.port} can't be established. " +
-                            "Compare the fingerprint with the output of \"ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub\" on the host.",
+                        stringResource(R.string.host_key_unknown_message, address, HOST_KEY_FINGERPRINT_COMMAND),
                 )
                 Spacer(Modifier.height(12.dp))
                 Text(prompt.keyType, style = MaterialTheme.typography.labelLarge)
@@ -56,9 +64,9 @@ fun HostKeyDialog(prompt: HostKeyPrompt) {
             Button(
                 onClick = { prompt.respond(true) },
                 colors = if (prompt.changed) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error) else ButtonDefaults.buttonColors(),
-            ) { Text(if (prompt.changed) "Trust new key" else "Trust") }
+            ) { Text(stringResource(if (prompt.changed) R.string.host_key_trust_new else R.string.host_key_trust)) }
         },
-        dismissButton = { TextButton(onClick = { prompt.respond(false) }) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = { prompt.respond(false) }) { Text(stringResource(R.string.action_cancel)) } },
     )
 }
 
@@ -75,15 +83,17 @@ fun PasswordDialog(title: String, message: String, onConfirm: (String) -> Unit, 
                 OutlinedTextField(
                     value = value,
                     onValueChange = { value = it },
-                    label = { Text("Password") },
+                    label = { Text(stringResource(R.string.password_label)) },
                     singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                 )
             }
         },
-        confirmButton = { Button(onClick = { onConfirm(value) }, enabled = value.isNotEmpty()) { Text("Connect") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        confirmButton = {
+            Button(onClick = { onConfirm(value) }, enabled = value.isNotEmpty()) { Text(stringResource(R.string.password_connect)) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
     )
 }
 
@@ -112,7 +122,7 @@ fun ConfirmDialog(
                 colors = if (destructive) ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error, contentColor = MaterialTheme.colorScheme.onError) else ButtonDefaults.buttonColors(),
             ) { Text(confirmLabel) }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
     )
 }
 
@@ -121,7 +131,7 @@ fun TextInputDialog(
     title: String,
     label: String,
     initial: String = "",
-    confirmLabel: String = "OK",
+    confirmLabel: String = stringResource(R.string.action_ok),
     keyboardType: KeyboardType = KeyboardType.Text,
     validate: (String) -> Boolean = { it.isNotBlank() },
     onConfirm: (String) -> Unit,
@@ -141,6 +151,6 @@ fun TextInputDialog(
             )
         },
         confirmButton = { Button(onClick = { onConfirm(value.trim()) }, enabled = validate(value)) { Text(confirmLabel) } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_cancel)) } },
     )
 }
