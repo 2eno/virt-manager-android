@@ -5,6 +5,9 @@ import com.jcraft.jsch.KEM
 import com.jcraft.jsch.KeyPairGenEdDSA
 import com.jcraft.jsch.SignatureEdDSA
 import com.jcraft.jsch.XDH
+import org.bouncycastle.crypto.kems.MLKEMGenerator
+import org.bouncycastle.crypto.params.MLKEMParameters
+import org.bouncycastle.crypto.params.MLKEMPublicKeyParameters
 import org.bouncycastle.pqc.crypto.ntruprime.SNTRUPrimeKEMGenerator
 import org.bouncycastle.pqc.crypto.ntruprime.SNTRUPrimeParameters
 import org.bouncycastle.pqc.crypto.ntruprime.SNTRUPrimePublicKeyParameters
@@ -17,12 +20,13 @@ import java.nio.ByteBuffer
 import java.security.SecureRandom
 
 /**
- * The Bouncy Castle algorithms that JSch uses at every connection (key exchanges, host and user key
- * signatures) and for Ed25519 keys, against the Bouncy Castle version the app ships. JSch loads
- * these classes by name and the R8 rules don't warn about Bouncy Castle, so an update that breaks
- * one still builds. At run time JSch quietly leaves out an algorithm whose class is missing, and a
- * method whose signature changed makes every connection fail, since JSch tries each key exchange
- * of its CheckKexes list at every connection. These tests fail first.
+ * The Bouncy Castle algorithms that JSch uses for key exchanges, host and user key signatures and
+ * Ed25519 keys, against the Bouncy Castle version the app ships. JSch loads these classes by name
+ * and the R8 rules don't warn about Bouncy Castle, so an update that breaks one still builds. At
+ * each connection JSch first checks the key exchanges it offers and its Ed25519 and Ed448
+ * signatures, and quietly leaves out one whose class or method is missing (it catches
+ * LinkageError); a method that breaks after that check makes the connections that negotiate the
+ * algorithm fail. Nothing else notices: these tests fail first.
  */
 class BouncyCastleCryptoTest {
     init {
@@ -42,10 +46,12 @@ class BouncyCastleCryptoTest {
         assertEquals(expected, expected.keys.associateWith { JSch.getConfig(it) })
     }
 
-    // curve25519-sha256 is the first key exchange in JSch's default list.
+    // curve25519-sha256 comes right after mlkem768x25519-sha256 in JSch's default key exchange
+    // list, and X25519 is the other half of mlkem768x25519-sha256.
     @Test fun x25519AgreesWithTheJdk() = checkXdh("X25519", 32)
 
-    // curve448-sha512 is in JSch's CheckKexes list, so X448 runs at every connection too.
+    // curve448-sha512 is in JSch's CheckKexes list but not in its default key exchange list, so it
+    // doesn't run at connections; this keeps X448 checked in case it is ever offered.
     @Test fun x448AgreesWithTheJdk() = checkXdh("X448", 56)
 
     // RFC 8032, section 7.1, TEST 1 (empty message).
@@ -87,8 +93,25 @@ class BouncyCastleCryptoTest {
         assertTrue(verifier.verify(sshSignature("ssh-ed25519", signer.sign())))
     }
 
-    // sntrup761x25519-sha512@openssh.com is not in JSch's default key exchange list, but JSch
-    // generates a key pair with it at every connection to check that it is available.
+    // mlkem768x25519-sha256 is the first key exchange in JSch's default list: JSch generates an
+    // ML-KEM-768 key pair at every connection to check that it is available, and uses it with
+    // OpenSSH 9.9 or later. Android always gets JSch's Bouncy Castle class for it (a Java 24 JVM
+    // would get the JDK's), so the test names that class.
+    @Test fun mlkem768DecapsulatesWhatTheServerEncapsulates() {
+        val client = (Class.forName("com.jcraft.jsch.bc.MLKEM768").getDeclaredConstructor().newInstance() as KEM)
+            .apply { init() }
+        val server = MLKEMGenerator(SecureRandom()).generateEncapsulated(
+            MLKEMPublicKeyParameters(MLKEMParameters.ml_kem_768, client.publicKey),
+        )
+        // The lengths that JSch's mlkem768x25519-sha256 key exchange expects.
+        assertEquals(1184, client.publicKey.size)
+        assertEquals(1088, server.encapsulation.size)
+        assertEquals(32, server.secret.size)
+        assertArrayEquals(server.secret, client.decapsulate(server.encapsulation))
+    }
+
+    // sntrup761x25519-sha512@openssh.com is not in JSch's default key exchange list. Before 2.27.9
+    // JSch still generated a key pair with it at every connection, through its CheckKexes list.
     @Test fun sntrup761DecapsulatesWhatTheServerEncapsulates() {
         val client = jschAlgorithm<KEM>("sntrup761").apply { init() }
         val server = SNTRUPrimeKEMGenerator(SecureRandom()).generateEncapsulated(

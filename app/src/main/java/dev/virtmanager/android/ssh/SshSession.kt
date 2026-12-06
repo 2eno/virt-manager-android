@@ -88,7 +88,7 @@ object SshCrypto {
     fun publicKeyFor(privateKey: String, passphrase: String?, comment: String): String? = runCatching {
         configure()
         val kp = KeyPair.load(JSch(), privateKey.toByteArray(), null)
-        if (kp.isEncrypted && !kp.decrypt(passphrase)) return null
+        if (kp.isEncrypted && !kp.decrypt(passphrase?.takeIf { it.isNotEmpty() }?.toByteArray())) return null
         ByteArrayOutputStream().also { kp.writePublicKey(it, comment) }.toString(Charsets.UTF_8.name()).trim()
     }.getOrNull()
 }
@@ -233,7 +233,8 @@ class SshSession private constructor(
             }
             jsch.hostKeyRepository = TofuRepository(jsch, knownHosts, verifier, target.port)
             val session = jsch.getSession(target.username, target.host, target.port)
-            target.password?.takeIf { it.isNotEmpty() }?.let { session.setPassword(it) }
+            // JSch keeps its own copy of the password and clears it when connect() ends.
+            target.password?.takeIf { it.isNotEmpty() }?.toByteArray()?.let { session.setPassword(it); it.fill(0) }
             session.userInfo = TargetUserInfo(target)
             session.setConfig("StrictHostKeyChecking", "yes")
             if (target.compression) {
