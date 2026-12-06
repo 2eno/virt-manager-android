@@ -221,15 +221,15 @@ class DomainNameLookupTest {
 
     @Test fun otherVmsAreReadByUuidWhenLookingForSharedDisks() = runBlocking {
         val two = "<domain type='kvm'><name>2</name><devices>" +
-            "<disk type='file' device='disk'><source file='/pool/base.qcow2'/><target dev='vda' bus='virtio'/></disk>" +
-            "</devices></domain>"
+            "<disk type='file' device='disk'><driver name='qemu' type='raw'/><source file='/pool/base.qcow2'/>" +
+            "<target dev='vda' bus='virtio'/></disk></devices></domain>"
         val host = FakeHost(
             "list --all --uuid --name" to ok("$uuidWeb web\n$uuid2 2\n"),
-            "dumpxml --inactive $uuid2" to ok("$two\n__VMA_SEP__"),
+            "dumpxml --inactive $uuid2 ; echo __VMA_SEP__ ; dumpxml $uuid2 ;" to ok("$two\n__VMA_SEP__$two\n__VMA_SEP__"),
         )
         val users = VirshClient(host, uri).diskUsers("web", listOf("/pool/base.qcow2"))
-        assertEquals(mapOf("/pool/base.qcow2" to listOf("2")), users)
-        assertTrue(host.commands.none { it.contains("dumpxml --inactive $uuidWeb") })
+        assertEquals(VirshClient.DiskUsers(mapOf("/pool/base.qcow2" to listOf("2")), emptyList()), users)
+        assertTrue(host.commands.none { it.contains(uuidWeb) && "dumpxml" in it })
     }
 
     @Test fun pendingSetupsLookUpNumericNamesOnce() = runBlocking {

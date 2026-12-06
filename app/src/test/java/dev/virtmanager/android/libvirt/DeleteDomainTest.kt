@@ -102,15 +102,16 @@ class DeleteDomainTest {
         """.trimIndent()
         val db = """
             <domain type='kvm'><name>db</name><devices>
-              <disk type='file' device='disk'><source file='/pool/shared.qcow2'/><target dev='vda' bus='virtio'/></disk>
-              <disk type='file' device='disk'><source file='/fast/data.qcow2'/><target dev='vdb' bus='virtio'/></disk>
+              <disk type='file' device='disk'><driver name='qemu' type='raw'/><source file='/pool/shared.qcow2'/><target dev='vda' bus='virtio'/></disk>
+              <disk type='file' device='disk'><driver name='qemu' type='raw'/><source file='/fast/data.qcow2'/><target dev='vdb' bus='virtio'/></disk>
             </devices></domain>
         """.trimIndent()
         val host = FakeHost(
             "dumpxml --inactive --security-info web" to ok(web),
             "vol-path --pool fast data.qcow2" to ok("/fast/data.qcow2\n"),
             "list --all --uuid --name" to ok("$webUuid web\n$dbUuid db\n"),
-            "dumpxml --inactive $dbUuid" to ok("$db\n__VMA_SEP__"),
+            // The saved configuration, then the live XML (the same for a VM that is shut off).
+            "dumpxml --inactive $dbUuid" to ok("$db\n__VMA_SEP__$db\n__VMA_SEP__"),
         )
         val c = VirshClient(host, "qemu:///system").deletionCandidates("web")
         assertEquals(

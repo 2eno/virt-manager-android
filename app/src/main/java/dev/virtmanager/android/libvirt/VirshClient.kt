@@ -80,7 +80,10 @@ class VirshClient(
             val r = runner.run(virshCommand(listOf(text)), null)
             // virsh's echo doesn't end the line, so split on the marker rather than by line.
             val parts = r.stdout.split(marker)
-            for (i in chunk.indices) results += parts.getOrNull(i)?.trim()?.takeIf { it.isNotEmpty() }
+            // More markers than commands means an output held the marker itself (a VM's
+            // description, a file name): no output can then be told apart from the next.
+            val aligned = parts.size <= chunk.size + 1
+            for (i in chunk.indices) results += parts.getOrNull(i)?.takeIf { aligned }?.trim()?.takeIf { it.isNotEmpty() }
         }
         return results
     }
@@ -314,7 +317,7 @@ class VirshClient(
             // Snapshot overlays and memory files aren't pool volumes until the pool is refreshed.
             if (!r.ok && !refreshed && fileExists(path)) {
                 refreshed = true
-                runCatching { pools().filter { it.active }.forEach { refreshPool(it.name) } }
+                refreshActivePools()
                 r = runner.run(virshCommand(listOf("vol-delete", path)), null)
             }
             when {
@@ -330,6 +333,15 @@ class VirshClient(
 
     private suspend fun fileExists(path: String): Boolean =
         runner.run("test -e ${Shell.quote(path)}", null).ok
+
+    /**
+     * Rescans the running storage pools, so that files made outside libvirt become volumes.
+     * libvirt stops a pool whose rescan fails; the other pools are rescanned all the same.
+     */
+    private suspend fun refreshActivePools() {
+        val active = runCatching { pools().filter { it.active } }.getOrDefault(emptyList())
+        for (pool in active) runCatching { refreshPool(pool.name) }
+    }
 
     /**
      * Removes the definition. Newer flags are dropped one step at a time for older libvirt, and
@@ -366,8 +378,19 @@ class VirshClient(
     /** Whether a domain answers to [dom], an argument from [domainArg]. */
     private suspend fun isDefined(dom: String): Boolean = runner.run(virshCommand(listOf("domuuid", dom)), null).ok
 
-    /** A disk image that deleting the VM can remove; [sharedWith] lists other VMs using it. */
-    data class DiskCandidate(val target: String, val path: String, val sharedWith: List<String>)
+    /**
+     * A disk image that deleting the VM can remove. [sharedWith] lists other VMs that use it;
+     * [maybeSharedWith] other VMs whose files couldn't all be checked, so they may use it too.
+     */
+    data class DiskCandidate(
+        val target: String,
+        val path: String,
+        val sharedWith: List<String>,
+        val maybeSharedWith: List<String> = emptyList(),
+    ) {
+        /** Whether the image is kept unless the user picks it: another VM uses it, or may use it. */
+        val keptByDefault: Boolean get() = sharedWith.isNotEmpty() || maybeSharedWith.isNotEmpty()
+    }
 
     /**
      * The VM's own disk images (never CD-ROM or floppy media such as install ISOs), read from the
@@ -393,7 +416,10 @@ class VirshClient(
         }
         val all = (resolved + extra).distinctBy { it.second }
         val users = diskUsers(name, all.flatMap { it.third })
-        return all.map { (target, path, names) -> DiskCandidate(target, path, names.flatMap { users[it].orEmpty() }.distinct()) }
+        return all.map { (target, path, names) ->
+            val shared = names.flatMap { users.users[it].orEmpty() }.distinct()
+            DiskCandidate(target, path, shared, users.unchecked - shared.toSet())
+        }
     }
 
     /** The file path of a volume given as "pool/volume", or null if it can't be found. */
@@ -403,23 +429,229 @@ class VirshClient(
         return runCatching { virsh("vol-path", "--pool", pool, vol).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
     }
 
+    /** The other VMs that use some of the paths given to [diskUsers]. */
+    data class DiskUsers(
+        /** For each path, the other VMs with a disk that is that file or has it in its backing chain. */
+        val users: Map<String, List<String>>,
+        /**
+         * Other VMs whose files couldn't all be found (configuration unreadable, a backing chain
+         * that leaves the active storage pools, or an image libvirt doesn't read as the VM
+         * does): any of the paths may be one of them.
+         */
+        val unchecked: List<String>,
+    )
+
     /**
-     * For each of [paths], the other VMs whose (persistent) configuration uses it, so shared
-     * images aren't deleted along with one VM.
+     * Finds the other VMs that use each of [paths], so shared images aren't deleted along with
+     * one VM. A VM uses a file when one of its disks is that file or has it in its backing
+     * chain, like the base image of a linked clone or the older images of external snapshots,
+     * or is an LVM snapshot of it.
+     * Chains are read from a running VM's live XML, else followed through the storage pools.
+     * Paths are compared as given, cleaned up ([normalizePath]) and as the host resolves them.
+     *
+     * @throws VirshException if the list of VMs can't be read.
      */
-    suspend fun diskUsers(except: String, paths: List<String>): Map<String, List<String>> {
-        if (paths.isEmpty()) return emptyMap()
+    suspend fun diskUsers(except: String, paths: List<String>): DiskUsers {
+        if (paths.isEmpty()) return DiskUsers(emptyMap(), emptyList())
         // Read by UUID, as a VM named "2" would be read as the one whose ID is 2 (see domainArg).
         val domains = domainList()
         val self = domains.named(except)
         val others = domains.filter { it != self }
-        val xmls = script(others.map { listOf("dumpxml", "--inactive", it.uuid) })
-        val usage = mutableMapOf<String, MutableList<String>>()
-        others.zip(xmls).forEach { (vm, xml) ->
-            val sources = xml?.let { runCatching { Parsers.parseDomainXml(it).disks.mapNotNull { d -> d.source } }.getOrNull() }.orEmpty()
-            paths.filter { it in sources }.forEach { usage.getOrPut(it) { mutableListOf() } += vm.name.trimEnd() }
+        // The saved configuration has the disks a VM starts with; a running VM's live XML adds
+        // the disks plugged in since, and lists the backing chain of each disk.
+        val xmls = script(others.flatMap { listOf(listOf("dumpxml", "--inactive", it.uuid), listOf("dumpxml", it.uuid)) })
+        val unchecked = mutableSetOf<String>()
+        // Each VM's name, the files its XML gives, and where to look for what it leaves out.
+        val vms = others.mapIndexed { i, vm ->
+            val name = vm.name.trimEnd()
+            val parsed = xmls.subList(2 * i, 2 * i + 2).map { xml -> xml?.let { runCatching { Parsers.parseDiskFiles(it) }.getOrNull() } }
+            if (null in parsed) unchecked += name
+            val disks = parsed.filterNotNull().flatten()
+            // What lies below a file is known when one XML lists its chain to the end (a running
+            // VM's live XML), though the saved configuration leaves it open. Only a file read
+            // as a format with backing files counts: one read as raw has nothing below it.
+            val listed = disks.filter { it.ended }
+                .flatMap { d -> d.files.filterIndexed { k, _ -> d.formats[k] in BACKED_FORMATS } }.toSet()
+            Triple(name, disks.flatMap { it.files }, disks.flatMap { chainStarts(it, listed) })
         }
-        return usage
+        val chains = backingChains(vms.flatMap { it.third }.toSet())
+        val files = vms.map { (name, own, starts) ->
+            name to own + starts.flatMap { start ->
+                val chain = chains.getValue(start)
+                if (!chain.complete) unchecked += name
+                chain.files
+            }
+        }
+        val keys = sameFileKeys(paths + files.flatMap { it.second })
+        val users = paths.associateWith { path ->
+            val names = keys.getValue(path)
+            files.filter { (_, f) -> f.any { file -> keys.getValue(file).any { it in names } } }.map { it.first }.distinct()
+        }.filterValues { it.isNotEmpty() }
+        return DiskUsers(users, unchecked.toList())
+    }
+
+    /**
+     * A storage volume to look up with vol-dumpxml ([lookup] is its arguments), read by the VM
+     * as [format] (null when its XML doesn't say). [follow]: whether the files below it are
+     * needed too, or only its path. [required]: whether the VM can't be checked without it.
+     */
+    private data class ChainStart(val lookup: List<String>, val format: String?, val follow: Boolean, val required: Boolean = true)
+
+    /** The files found from a [ChainStart]; not [complete] when part of them couldn't be found. */
+    private data class Chain(val files: List<String>, val complete: Boolean)
+
+    /**
+     * Where to look up what [disk]'s XML leaves out: a volume, whose path the XML doesn't give,
+     * and the last file the XML lists, when what lies below it is unknown ([listed] are the
+     * files whose chain another XML of the VM lists to the end).
+     */
+    private fun chainStarts(disk: DiskFiles, listed: Set<String>): List<ChainStart> {
+        val last = disk.files.lastIndex
+        val file = disk.files[last]
+        val format = disk.formats[last]
+        val backed = format == null || format in BACKED_FORMATS
+        val open = !disk.ended && file !in listed && backed
+        val end = ChainStart(listOf(file), format, follow = true)
+        val (pool, volume) = disk.volume ?: return when {
+            open -> listOf(end)
+            // A raw image may be a logical volume made as an LVM snapshot, which goes when its
+            // origin is removed; a raw image found nowhere is no LVM snapshot.
+            !backed && file.startsWith("/") -> listOf(ChainStart(listOf(file), format, follow = false, required = false))
+            else -> emptyList()
+        }
+        val start = ChainStart(listOf("--pool", pool, volume), disk.formats[0], follow = open && last == 0)
+        return if (open && last > 0) listOf(start, end) else listOf(start)
+    }
+
+    /**
+     * Follows backing chains through the storage pools, one level per virsh run. For each
+     * start, the files it is made of: its path, the LVM origin of a logical volume, and every
+     * file below it when it is followed. A chain is not complete when part of it can't be found
+     * (as for files outside the active storage pools) or trusted (a file libvirt didn't read as
+     * the VM does); the files found up to there are kept.
+     */
+    private suspend fun backingChains(starts: Set<ChainStart>): Map<ChainStart, Chain> {
+        val found = mutableMapOf<List<String>, VolumeBacking?>()
+        // The lookups whose backing file is needed, and those a VM can't be checked without.
+        val followed = starts.filter { it.follow }.map { it.lookup }.toMutableSet()
+        val required = starts.filter { it.required }.map { it.lookup }.toMutableSet()
+        var pending = starts.map { it.lookup }.distinct()
+        var refreshed = false
+        var depth = 0
+        while (pending.isNotEmpty() && depth++ < MAX_BACKING_DEPTH) {
+            val level = lookUpVolumes(pending).toMutableList()
+            // A refresh may help a path or a volume, not a network image's name.
+            val missing = level.indices.filter { i ->
+                level[i] == null && pending[i] in required && (pending[i].size > 1 || pending[i][0].startsWith("/"))
+            }
+            if (!refreshed && missing.isNotEmpty()) {
+                // Overlays made since a pool was last scanned (external snapshots, clones made
+                // outside libvirt) only become volumes once it is refreshed.
+                refreshed = true
+                refreshActivePools()
+                lookUpVolumes(missing.map { pending[it] }).forEachIndexed { k, v -> level[missing[k]] = v }
+            }
+            pending.zip(level).forEach { (lookup, v) -> found[lookup] = v }
+            pending = pending.zip(level).mapNotNull { (lookup, v) ->
+                v?.backing?.takeIf { lookup in followed && v.format in BACKED_FORMATS && v.backingFormat.mayHaveBacking() }
+            }.map { listOf(it) }.distinct().filter { it !in found }
+            followed += pending
+            required += pending
+        }
+        return starts.associateWith { start ->
+            // Missing when not found, or when the chain is longer than MAX_BACKING_DEPTH.
+            val top = found[start.lookup] ?: return@associateWith Chain(emptyList(), complete = !start.required)
+            val files = filesOf(top).toMutableList()
+            if (!start.follow) return@associateWith Chain(files, complete = true)
+            val seen = mutableSetOf<List<String>>()
+            var lookup = start.lookup
+            var v: VolumeBacking = top
+            var format = start.format
+            while (seen.add(lookup)) {
+                when {
+                    v.format in BACKED_FORMATS -> Unit
+                    // libvirt found no backing file format in it, and the VM doesn't say otherwise.
+                    v.format != null && format == null -> break
+                    // libvirt didn't read the file as the VM does (it doesn't read a logical
+                    // volume's content): what lies below it is unknown.
+                    else -> return@associateWith Chain(files, complete = false)
+                }
+                val backing = v.backing ?: break
+                files += backing
+                format = v.backingFormat
+                if (!format.mayHaveBacking()) break
+                lookup = listOf(backing)
+                v = found[lookup] ?: return@associateWith Chain(files, complete = false)
+                files += filesOf(v)
+            }
+            Chain(files, complete = true)
+        }
+    }
+
+    /**
+     * A volume's path, and the volume it is an LVM snapshot of: libvirt gives the origin of a
+     * logical volume (which has no format) as its backing store, and `lvremove -f`, which
+     * vol-delete runs, removes an origin's snapshots with it.
+     */
+    private fun filesOf(v: VolumeBacking) = listOfNotNull(v.path, v.backing?.takeIf { v.format == null })
+
+    /** Whether a file read as this format (null: not said) may have a backing file. */
+    private fun String?.mayHaveBacking() = this == null || this in BACKED_FORMATS
+
+    /**
+     * vol-dumpxml for each lookup, parsed; null where no volume is found. libvirt finds a
+     * volume by path only in the form its pool lists it, and writes a relative backing file as
+     * "<overlay's directory>/<relative path>" (".../sub/../base.qcow2"), so a path that isn't
+     * found is tried again in its directory as the host resolves it. Only the directory: QEMU
+     * looks for a relative backing file next to the overlay as it opened it, so a file that is
+     * itself a link isn't looked up as its target, whose backing file may be another one.
+     */
+    private suspend fun lookUpVolumes(lookups: List<List<String>>): List<VolumeBacking?> {
+        val out = volumeXmls(lookups).toMutableList()
+        fun dirOf(path: String) = path.substringBeforeLast('/').ifEmpty { "/" }
+        val retry = lookups.indices.filter { out[it] == null && lookups[it].size == 1 }
+        val dirs = resolvePaths(retry.map { dirOf(lookups[it][0]) })
+        val again = retry.mapNotNull { i ->
+            val path = lookups[i][0]
+            val name = path.substringAfterLast('/')
+            val dir = dirs[dirOf(path)] ?: return@mapNotNull null
+            "${dir.trimEnd('/')}/$name".takeIf { name !in setOf("", ".", "..") && it != path }?.let { i to it }
+        }
+        volumeXmls(again.map { listOf(it.second) }).forEachIndexed { k, v -> out[again[k].first] = v }
+        return out
+    }
+
+    private suspend fun volumeXmls(lookups: List<List<String>>): List<VolumeBacking?> =
+        script(lookups.map { listOf("vol-dumpxml") + it }).map { xml -> xml?.let { runCatching { Parsers.parseVolumeBacking(it) }.getOrNull() } }
+
+    /**
+     * For each path, the names under which it may be the same file as another path: as given,
+     * cleaned up ([normalizePath]) and as the host resolves it. More names can only make more
+     * images look shared, never fewer.
+     */
+    private suspend fun sameFileKeys(paths: Collection<String>): Map<String, Set<String>> {
+        val resolved = resolvePaths(paths)
+        return paths.distinct().associateWith { setOfNotNull(it, normalizePath(it), resolved[it]) }
+    }
+
+    /**
+     * [paths] with symbolic links, "." and ".." resolved by the host (`readlink -f`). Paths it
+     * can't resolve (a missing directory, no permission, no readlink) are left out.
+     */
+    private suspend fun resolvePaths(paths: Collection<String>): Map<String, String> {
+        val asked = paths.filter { it.startsWith("/") && '\n' !in it }.distinct()
+        if (asked.isEmpty()) return emptyMap()
+        // The paths go through stdin, one per line, so none is part of the command. Each answer
+        // ends with a NUL, which no path holds (a link's target may hold a line break), and is
+        // empty when readlink fails.
+        val r = runner.run(
+            "while IFS= read -r p; do r=\$(readlink -f -- \"\$p\" 2>/dev/null) || r=; printf '%s\\0' \"\$r\"; done",
+            asked.joinToString("") { "$it\n" },
+        )
+        val answers = r.stdout.split('\u0000')
+        // One answer per path, and nothing after the last one.
+        if (answers.size != asked.size + 1 || answers.last().isNotEmpty()) return emptyMap()
+        return asked.zip(answers).filter { (_, answer) -> answer.startsWith("/") }.toMap()
     }
 
     suspend fun rename(name: String, newName: String) = virsh("domrename", domainArg(name), newName)
@@ -722,6 +954,30 @@ class VirshClient(
 
 /** Length of a UUID in its usual text form, which virsh tries as a UUID before a name. */
 private const val UUID_LENGTH = 36
+
+/** Backing chains longer than this count as unchecked by [VirshClient.diskUsers]. */
+private const val MAX_BACKING_DEPTH = 64
+
+/** The image formats libvirt reads a backing file from (as of libvirt 8.0.0). */
+private val BACKED_FORMATS = setOf("cow", "qcow", "qcow2", "qed", "vmdk")
+
+/**
+ * [path] cleaned up without asking the host: no repeated "/", no "." parts, and each "dir/.."
+ * removed. Paths that aren't absolute are returned as they are. A symbolic link before a ".."
+ * can make this name another file; [VirshClient.diskUsers] only uses it to find more matches.
+ */
+internal fun normalizePath(path: String): String {
+    if (!path.startsWith("/")) return path
+    val parts = ArrayDeque<String>()
+    for (part in path.split('/')) {
+        when (part) {
+            "", "." -> Unit
+            ".." -> parts.removeLastOrNull()
+            else -> parts.addLast(part)
+        }
+    }
+    return parts.joinToString("/", prefix = "/")
+}
 
 /**
  * Whether virsh could read the domain argument [name] as something other than a name. virsh
