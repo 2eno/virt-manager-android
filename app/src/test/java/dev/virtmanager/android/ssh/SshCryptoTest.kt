@@ -56,9 +56,10 @@ class SshCryptoTest {
         val (blobType, publicKey) = sshStrings(blobOf(key.publicKeyLine))
         assertEquals("ssh-ed25519", String(blobType))
         assertEquals(32, publicKey.size)
-        // JSch's KeyPair.getFingerPrint is the MD5 of the key blob, in hex pairs.
-        val md5 = MessageDigest.getInstance("MD5").digest(blobOf(key.publicKeyLine))
-        assertEquals(md5.joinToString(":") { "%02x".format(it) }, key.fingerprint)
+        // JSch 2.x prints the fingerprint like "ssh-keygen -l": SHA256 of the key blob, in
+        // unpadded base64.
+        val sha256 = MessageDigest.getInstance("SHA-256").digest(blobOf(key.publicKeyLine))
+        assertEquals("SHA256:" + Base64.getEncoder().withoutPadding().encodeToString(sha256), key.fingerprint)
     }
 
     /**
