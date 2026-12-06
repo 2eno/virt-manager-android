@@ -100,7 +100,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var host by remember { mutableStateOf("") }
     var port by remember { mutableStateOf("22") }
-    var username by remember { mutableStateOf("root") }
+    var username by remember { mutableStateOf("") }
     var uri by remember { mutableStateOf("qemu:///system") }
     var auth by remember { mutableStateOf(AuthMethod.PASSWORD) }
     var password by remember { mutableStateOf("") }
@@ -360,7 +360,9 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
             title = { Text("Public key") },
             text = {
                 Column {
-                    Text("Append this line to ~/.ssh/authorized_keys of $username on the host:")
+                    // The key may be generated before a user name is typed.
+                    val user = if (username.isBlank()) "" else " of $username"
+                    Text("Append this line to ~/.ssh/authorized_keys$user on the host:")
                     Spacer(Modifier.height(12.dp))
                     SelectionContainer { Text(pub, style = MonoStyle) }
                 }
