@@ -53,6 +53,9 @@ class VncViewModel internal constructor(
     /** The connection attempt in progress, if any. Declared before init, which starts the first one. */
     private var attempt: Job? = null
 
+    /** Whether the display is off screen, between [pause] and [resume]. */
+    private var paused = false
+
     init {
         viewModelScope.launch(Dispatchers.Default) {
             for (unit in frames) render()
@@ -76,6 +79,8 @@ class VncViewModel internal constructor(
                 }
                 _state.update { it.copy(status = "Connecting to display…") }
                 val c = RfbClient({ transport }, password, listener(++generation))
+                // The app may have gone to the background while the connection was opening.
+                if (paused) c.pause()
                 client = c
                 thread(name = "vnc-$vmName", isDaemon = true) { c.run() }
             } catch (e: CancellationException) {
@@ -145,6 +150,21 @@ class VncViewModel internal constructor(
         bmp!!.setPixels(buf, 0, w, 0, 0, w, h)
         _state.update { it.copy(frame = bmp, frameId = it.frameId + 1) }
         back = 1 - back
+    }
+
+    /**
+     * Stops the display while it is off screen (app in the background, screen off): no frame is
+     * asked for, so none is sent, and the connection stays open for [resume].
+     */
+    fun pause() {
+        paused = true
+        client?.pause()
+    }
+
+    /** Shows the display again, with what changed while it was paused. */
+    fun resume() {
+        paused = false
+        client?.resume()
     }
 
     fun reconnect(password: String?) {
