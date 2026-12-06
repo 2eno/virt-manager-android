@@ -14,6 +14,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
@@ -130,5 +131,16 @@ class VncViewModelTest {
         // Closing an SSH channel writes to the network, which Android refuses on the main thread.
         assertNotSame(Looper.getMainLooper().thread, displays[0].closedOn)
         assertEquals("Opening tunnel…", vm.state.value.status)
+    }
+
+    @Test fun aClientStartedWhileOffScreenStartsPaused() {
+        val vm = viewModel()
+        // The app goes to the background while the channel opens.
+        vm.pause()
+        openChannel(0)
+        assertTrue("a client started off screen asks for frames", vm.client!!.paused)
+
+        vm.resume()
+        assertFalse(vm.client!!.paused)
     }
 }

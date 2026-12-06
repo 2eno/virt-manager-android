@@ -2,6 +2,7 @@ package dev.virtmanager.android.vnc
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -11,7 +12,10 @@ import java.io.DataOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.net.ServerSocket
+import java.net.Socket
+import java.net.SocketTimeoutException
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
@@ -183,5 +187,139 @@ class RfbClientTest {
         assertNotSame("closed on the caller's thread", Thread.currentThread(), closedOn[0])
         assertTrue(disconnected.await(5, TimeUnit.SECONDS))
         assertNull("closed by the user is not an error", errorHolder[0])
+    }
+
+    /**
+     * A VNC server played by the test's own thread, so the test decides when each frame is sent
+     * and sees each request of the client.
+     */
+    private class ScriptedServer : AutoCloseable {
+        private val server = ServerSocket(0).apply { soTimeout = 5_000 }
+        private lateinit var socket: Socket
+        private lateinit var input: DataInputStream
+        private lateinit var out: DataOutputStream
+        val port get() = server.localPort
+
+        /** Accepts the client and plays an RFB 3.8 handshake: no security, a 4x2 display. */
+        fun accept() {
+            socket = server.accept().apply { soTimeout = 5_000 }
+            input = DataInputStream(socket.getInputStream())
+            out = DataOutputStream(socket.getOutputStream())
+            out.write("RFB 003.008\n".toByteArray()); out.flush()
+            input.readFully(ByteArray(12))
+            out.writeByte(1); out.writeByte(1); out.flush() // one security type: None
+            assertEquals(1, input.readUnsignedByte())
+            out.writeInt(0); out.flush()                    // SecurityResult OK
+            assertEquals(1, input.readUnsignedByte())       // shared flag
+            out.writeShort(4); out.writeShort(2); out.write(ByteArray(16))
+            out.writeInt(2); out.write("vm".toByteArray()); out.flush()
+            input.readFully(ByteArray(20))                  // SetPixelFormat
+            assertEquals(2, input.readUnsignedByte())       // SetEncodings
+            input.readUnsignedByte()
+            repeat(input.readUnsignedShort()) { input.readInt() }
+        }
+
+        /** Reads the client's next message, a FramebufferUpdateRequest, and tells if it is incremental. */
+        fun nextRequestIsIncremental(): Boolean {
+            assertEquals("not a FramebufferUpdateRequest", 3, input.readUnsignedByte())
+            val incremental = input.readUnsignedByte() == 1
+            input.readFully(ByteArray(8))
+            return incremental
+        }
+
+        /** Whether the client sends nothing for [millis]. */
+        fun staysQuietFor(millis: Int): Boolean {
+            socket.soTimeout = millis
+            return try {
+                input.read()
+                false
+            } catch (_: SocketTimeoutException) {
+                true
+            } finally {
+                socket.soTimeout = 5_000
+            }
+        }
+
+        /** Sends a frame of one raw pixel. */
+        fun sendFrame() {
+            out.writeByte(0); out.writeByte(0); out.writeShort(1)
+            out.writeShort(0); out.writeShort(0); out.writeShort(1); out.writeShort(1); out.writeInt(RfbClient.ENC_RAW)
+            out.write(ByteArray(4)); out.flush()
+        }
+
+        override fun close() {
+            runCatching { socket.close() }
+            server.close()
+        }
+    }
+
+    private fun listener(connected: () -> Unit = {}, framed: () -> Unit = {}) = object : RfbClient.Listener {
+        override fun onConnected(width: Int, height: Int, name: String) = connected()
+        override fun onResize(width: Int, height: Int) = Unit
+        override fun onFrame() = framed()
+        override fun onDisconnected(error: Throwable?) = Unit
+    }
+
+    /**
+     * Paused, as while the app is in the background, the client stops asking for frames once the
+     * one already asked for has come, so the server sends none; resumed, it asks for what changed
+     * meanwhile, not for the whole display, which it still holds.
+     */
+    @Test fun pausedTheClientAsksForNoFramesAndResumedForTheChangesOnly() {
+        ScriptedServer().use { server ->
+            val frames = Semaphore(0)
+            val client = RfbClient("127.0.0.1", server.port, null, listener(framed = { frames.release() }))
+            thread { client.run() }
+            server.accept()
+            assertFalse(server.nextRequestIsIncremental())
+            server.sendFrame()
+            assertTrue(frames.tryAcquire(5, TimeUnit.SECONDS))
+            assertTrue(server.nextRequestIsIncremental())
+
+            client.pause()
+            server.sendFrame() // the answer to the request sent before the pause
+            assertTrue("the frame asked for before the pause was dropped", frames.tryAcquire(5, TimeUnit.SECONDS))
+            assertTrue("asked for a frame while paused", server.staysQuietFor(500))
+
+            client.resume()
+            assertTrue("resumed with a request for the whole display", server.nextRequestIsIncremental())
+            server.sendFrame()
+            assertTrue(frames.tryAcquire(5, TimeUnit.SECONDS))
+            assertTrue(server.nextRequestIsIncremental())
+            client.close()
+        }
+    }
+
+    /** A client paused before it is connected, the app having gone to the background meanwhile. */
+    @Test fun aClientPausedBeforeItConnectsAsksForNoFrameUntilResumed() {
+        ScriptedServer().use { server ->
+            val connected = CountDownLatch(1)
+            val client = RfbClient("127.0.0.1", server.port, null, listener(connected = { connected.countDown() }))
+            client.pause()
+            thread { client.run() }
+            server.accept()
+            assertTrue(connected.await(5, TimeUnit.SECONDS))
+            assertTrue("asked for a frame while paused", server.staysQuietFor(500))
+
+            client.resume()
+            assertFalse("resumed without asking for the whole display", server.nextRequestIsIncremental())
+            client.close()
+        }
+    }
+
+    /**
+     * Resumed during the handshake, before it may send anything: the request resume() makes is
+     * dropped, so the client must ask for the display once connected.
+     */
+    @Test fun aClientResumedWhileConnectingAsksForTheWholeDisplay() {
+        ScriptedServer().use { server ->
+            lateinit var client: RfbClient
+            client = RfbClient("127.0.0.1", server.port, null, listener(connected = { client.resume() }))
+            client.pause()
+            thread { client.run() }
+            server.accept()
+            assertFalse("connected without asking for the whole display", server.nextRequestIsIncremental())
+            client.close()
+        }
     }
 }
