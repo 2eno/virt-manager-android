@@ -29,6 +29,20 @@ class MetricsTrackerTest {
         assertEquals(1, m.cpuHistory.size)
     }
 
+    @Test fun firstSampleAfterStartIsOnlyABaseline() {
+        val t = MetricsTracker()
+        // Shut off: domstats has no counters. Then the VM starts with a lot of CPU time and I/O since boot.
+        t.update(listOf(stats(0, state = DomainState.SHUTOFF)), 0)
+        val started = t.update(listOf(stats(90_000_000_000, rx = 1_000_000_000, rd = 1_000_000_000)), 2_000_000_000)["vm"]!!
+        assertEquals(0.0, started.cpuPercent, 0.001)
+        assertEquals(0.0, started.diskReadRate, 0.001)
+        // The next sample is measured against it.
+        val next = t.update(listOf(stats(91_000_000_000, rx = 1_000_002_048, rd = 1_000_004_096)), 3_000_000_000)["vm"]!!
+        assertEquals(50.0, next.cpuPercent, 0.001)
+        assertEquals(2048.0, next.netRxRate, 0.001)
+        assertEquals(4096.0, next.diskReadRate, 0.001)
+    }
+
     @Test fun guestReportedMemoryWins() {
         val s = stats(0).copy(availableKiB = 1000, unusedKiB = 600)
         assertEquals(0.4, MetricsTracker.memoryFraction(s), 0.001)

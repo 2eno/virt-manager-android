@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shared actions -->
+    <string name="action_cancel">Abbrechen</string>
+    <string name="action_ok">OK</string>
+    <string name="action_delete">Löschen</string>
+    <string name="action_edit">Bearbeiten</string>
+    <string name="action_more">Weitere Optionen</string>
+    <string name="action_dismiss">Schließen</string>
+
+    <!-- Shared dialogs (ui/components/Dialogs.kt) -->
+    <string name="password_label">Passwort</string>
+    <string name="password_connect">Verbinden</string>
+    <string name="host_key_unknown_title">Unbekannter Host</string>
+    <string name="host_key_changed_title">Host-Schlüssel geändert!</string>
+    <string name="host_key_unknown_message">Die Echtheit von %1$s kann nicht bestätigt werden. Vergleiche den Fingerabdruck mit der Ausgabe von „%2$s“ auf dem Host.</string>
+    <string name="host_key_changed_message">Der Host-Schlüssel von %1$s unterscheidet sich vom zuvor gespeicherten. Jemand könnte die Verbindung abfangen, oder der Host wurde neu installiert.</string>
+    <string name="host_key_trust">Vertrauen</string>
+    <string name="host_key_trust_new">Neuem Schlüssel vertrauen</string>
+
+    <!-- Connections screen (ui/connections/ConnectionsScreen.kt) -->
+    <string name="connections_title">Virtuelle Maschinenverwaltung</string>
+    <string name="connections_theme">Design</string>
+    <string name="theme_system">System</string>
+    <string name="theme_light">Hell</string>
+    <string name="theme_dark">Dunkel</string>
+    <string name="connections_add">Verbindung hinzufügen</string>
+    <string name="connections_empty_title">Noch keine Verbindungen</string>
+    <string name="connections_empty_message">Füge einen per SSH erreichbaren libvirt-Host hinzu. Dein Telefon spricht mit virsh auf dem Host, genau wie die qemu+ssh://-Verbindungen von virt-manager.</string>
+    <string name="connections_empty_action">Host hinzufügen</string>
+    <string name="connections_address_via">%1$s über %2$s</string>
+    <string name="connections_missing_jump_host">fehlender Jump-Host</string>
+    <string name="connections_status_connected">Verbunden</string>
+    <string name="connections_status_connecting">Wird verbunden…</string>
+    <string name="connections_status_not_connected">Nicht verbunden</string>
+    <string name="connections_disconnect">Trennen</string>
+    <string name="connections_password_title">Mit %1$s verbinden</string>
+    <string name="connections_password_jump_host">Jump-Host %1$s: %2$s</string>
+    <string name="connections_delete_title">Verbindung löschen?</string>
+    <string name="connections_delete_message">„%1$s“ und die gespeicherten Zugangsdaten werden von diesem Gerät entfernt. Auf dem Host wird nichts geändert.</string>
+</resources>

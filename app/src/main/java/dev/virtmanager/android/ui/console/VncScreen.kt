@@ -80,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.virtmanager.android.ui.app
 import dev.virtmanager.android.ui.components.PasswordDialog
@@ -119,6 +120,13 @@ fun VncScreen(connectionId: String, vmName: String, onBack: () -> Unit) {
         controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller?.hide(WindowInsetsCompat.Type.systemBars())
         onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+
+    // Off screen, the display asks for no frames: each one is raw pixels, sent for nothing over
+    // mobile data. The connection stays open, so coming back needs no new login.
+    LifecycleStartEffect(vm) {
+        vm.resume()
+        onStopOrDispose { vm.pause() }
     }
 
     fun scale(): Float {

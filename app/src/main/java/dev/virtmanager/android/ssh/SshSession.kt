@@ -13,16 +13,17 @@ import dev.virtmanager.android.libvirt.CommandRunner
 import dev.virtmanager.android.libvirt.ExecResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
+import org.bouncycastle.crypto.util.OpenSSHPrivateKeyUtil
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Semaphore
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.coroutines.coroutineContext
 
 data class SshTarget(
     val host: String,
@@ -74,21 +75,32 @@ object SshCrypto {
 
     data class GeneratedKey(val privateKeyPem: String, val publicKeyLine: String, val fingerprint: String)
 
+    /**
+     * Makes a new Ed25519 key, unencrypted, in the OpenSSH format, laid out as ssh-keygen writes
+     * it but with no comment inside. JSch can't write Ed25519 private keys (its
+     * KeyPairEdDSA.getPrivateKey throws), so Bouncy Castle makes and encodes the key, as JSch's
+     * own generator would. The key is then read back the way a connection loads it, which gives
+     * the public key line and fingerprint.
+     */
     fun generateEd25519(comment: String): GeneratedKey {
         configure()
-        val jsch = JSch()
-        val kp = KeyPair.genKeyPair(jsch, KeyPair.ED25519)
-        val priv = ByteArrayOutputStream().also { kp.writePrivateKey(it) }.toString(Charsets.UTF_8.name())
-        val pub = ByteArrayOutputStream().also { kp.writePublicKey(it, comment) }.toString(Charsets.UTF_8.name()).trim()
-        val fp = kp.fingerPrint ?: ""
-        kp.dispose()
-        return GeneratedKey(priv, pub, fp)
+        val blob = OpenSSHPrivateKeyUtil.encodePrivateKey(Ed25519PrivateKeyParameters(SecureRandom()))
+        // "\n" on every platform: OpenSSH doesn't read this format with CRLF line ends.
+        val body = Base64.getEncoder().encodeToString(blob).chunked(70).joinToString("\n")
+        val priv = "-----BEGIN OPENSSH PRIVATE KEY-----\n$body\n-----END OPENSSH PRIVATE KEY-----\n"
+        val kp = KeyPair.load(JSch(), priv.toByteArray(), null)
+        try {
+            val pub = ByteArrayOutputStream().also { kp.writePublicKey(it, comment) }.toString(Charsets.UTF_8.name()).trim()
+            return GeneratedKey(priv, pub, kp.fingerPrint ?: "")
+        } finally {
+            kp.dispose()
+        }
     }
 
     fun publicKeyFor(privateKey: String, passphrase: String?, comment: String): String? = runCatching {
         configure()
         val kp = KeyPair.load(JSch(), privateKey.toByteArray(), null)
-        if (kp.isEncrypted && !kp.decrypt(passphrase)) return null
+        if (kp.isEncrypted && !kp.decrypt(passphrase?.takeIf { it.isNotEmpty() }?.toByteArray())) return null
         ByteArrayOutputStream().also { kp.writePublicKey(it, comment) }.toString(Charsets.UTF_8.name()).trim()
     }.getOrNull()
 }
@@ -101,43 +113,14 @@ class SshSession private constructor(
 ) : CommandRunner {
 
     // libvirtd/sshd limit concurrent sessions (MaxSessions defaults to 10); keep headroom.
-    private val channelPermits = Semaphore(6)
+    private val commands = ExecRunner(maxChannels = 6, timeoutMs = COMMAND_TIMEOUT_MS) { command ->
+        JschExecChannel(session.openChannel("exec") as ChannelExec, command)
+    }
 
     val isConnected: Boolean get() = session.isConnected && (via?.isConnected ?: true)
 
-    override suspend fun run(command: String, stdin: String?): ExecResult = withContext(Dispatchers.IO) {
-        channelPermits.acquire()
-        try {
-            val channel = session.openChannel("exec") as ChannelExec
-            channel.setCommand(command)
-            val stdout = ByteArrayOutputStream()
-            val stderr = ByteArrayOutputStream()
-            channel.setErrStream(stderr, true)
-            val input = channel.inputStream
-            val output = if (stdin != null) channel.outputStream else null
-            channel.connect(15_000)
-            output?.use { it.write(stdin!!.toByteArray()); it.flush() }
-            pump(input, stdout)
-            while (!channel.isClosed) {
-                coroutineContext.ensureActive()
-                Thread.sleep(5)
-            }
-            val code = channel.exitStatus
-            channel.disconnect()
-            ExecResult(code, stdout.toString(Charsets.UTF_8.name()), stderr.toString(Charsets.UTF_8.name()))
-        } finally {
-            channelPermits.release()
-        }
-    }
-
-    private fun pump(input: InputStream, out: OutputStream) {
-        val buf = ByteArray(16 * 1024)
-        while (true) {
-            val n = input.read(buf)
-            if (n < 0) break
-            out.write(buf, 0, n)
-        }
-    }
+    /** Runs [command] on an "exec" channel; see [ExecRunner] for the limits and cancellation. */
+    override suspend fun run(command: String, stdin: String?): ExecResult = commands.run(command, stdin)
 
     /** An interactive channel with a PTY, used for the serial console. */
     class PtyChannel internal constructor(private val channel: ChannelExec) {
@@ -210,6 +193,17 @@ class SshSession private constructor(
         private const val KEEPALIVE_MS = 20_000
 
         /**
+         * How long a command may run. The slowest legitimate ones write the VM's used RAM to
+         * disk (a snapshot with memory, a managed save, a start that restores it): about the RAM
+         * divided by the disk's speed, 5 min for 30 GB at 100 MB/s. A command stuck on storage
+         * that doesn't answer (an unreachable NFS or iSCSI server) gives up after it.
+         *
+         * Shortcut: one limit for every command. If 5 min proves wrong, give reads a shorter one
+         * and the long actions a longer one, where VirshClient builds them.
+         */
+        private const val COMMAND_TIMEOUT_MS = 5 * 60_000L
+
+        /**
          * Connects to [target], over a "direct-tcpip" channel of [via] if given (ProxyJump).
          * The new session takes ownership of [via] only once it is connected. JSch cannot
          * interrupt the handshake: if the caller is cancelled meanwhile, the session it opens is
@@ -233,7 +227,8 @@ class SshSession private constructor(
             }
             jsch.hostKeyRepository = TofuRepository(jsch, knownHosts, verifier, target.port)
             val session = jsch.getSession(target.username, target.host, target.port)
-            target.password?.takeIf { it.isNotEmpty() }?.let { session.setPassword(it) }
+            // JSch keeps its own copy of the password and clears it when connect() ends.
+            target.password?.takeIf { it.isNotEmpty() }?.toByteArray()?.let { session.setPassword(it); it.fill(0) }
             session.userInfo = TargetUserInfo(target)
             session.setConfig("StrictHostKeyChecking", "yes")
             if (target.compression) {

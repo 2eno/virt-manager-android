@@ -52,15 +52,16 @@ enum class DomainAction(
 
     companion object {
         fun primaryFor(state: DomainState): DomainAction? = when (state) {
-            DomainState.SHUTOFF, DomainState.CRASHED, DomainState.NO_STATE -> START
+            DomainState.SHUTOFF, DomainState.NO_STATE -> START
             DomainState.PAUSED, DomainState.PM_SUSPENDED -> RESUME
             DomainState.RUNNING, DomainState.BLOCKED -> SHUTDOWN
-            DomainState.SHUTTING_DOWN -> FORCE_OFF
+            DomainState.SHUTTING_DOWN, DomainState.CRASHED -> FORCE_OFF
         }
 
         fun availableFor(state: DomainState): List<DomainAction> = when (state) {
             DomainState.SHUTOFF, DomainState.NO_STATE -> listOf(START)
-            DomainState.CRASHED -> listOf(START, FORCE_OFF)
+            // A crashed domain is still active in libvirt: it can't be started, only forced off.
+            DomainState.CRASHED -> listOf(FORCE_OFF)
             DomainState.PAUSED, DomainState.PM_SUSPENDED -> listOf(RESUME, FORCE_OFF, SAVE)
             DomainState.RUNNING, DomainState.BLOCKED -> listOf(SHUTDOWN, REBOOT, PAUSE, SAVE, RESET, FORCE_OFF)
             DomainState.SHUTTING_DOWN -> listOf(FORCE_OFF)

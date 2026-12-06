@@ -38,7 +38,9 @@ class MetricsTracker(private val capacity: Int = 60) {
         for (d in domains) {
             val prev = previous[d.name]
             val old = metrics[d.name] ?: DomainMetrics()
-            if (prev == null || !d.state.isActive) {
+            // A domain that was shut off has no counters: its first active sample is only a baseline,
+            // else the whole counter since boot would count as one interval.
+            if (prev == null || !prev.stats.state.isActive || !d.state.isActive) {
                 previous[d.name] = Sample(nowNs, d)
                 metrics[d.name] = if (!d.state.isActive) DomainMetrics(
                     cpuHistory = old.cpuHistory.push(0f),
