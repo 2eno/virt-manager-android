@@ -6,7 +6,9 @@ import androidx.lifecycle.viewModelScope
 import dev.virtmanager.android.VirtManagerApp
 import dev.virtmanager.android.data.ConnectionManager
 import dev.virtmanager.android.vnc.RfbClient
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -26,11 +28,18 @@ data class VncUiState(
     val frameId: Long = 0,
 )
 
-class VncViewModel(
-    private val app: VirtManagerApp,
-    private val connectionId: String,
+class VncViewModel internal constructor(
     val vmName: String,
+    /**
+     * Opens a stream to the VM's display, or returns null if it needs a password and none was
+     * given. If its caller is cancelled meanwhile, it must close what it opened and throw, as
+     * SshSession's channels do: the stream of an attempt replaced by a newer one is never used.
+     */
+    private val openDisplay: suspend (password: String?) -> RfbClient.Transport?,
 ) : ViewModel() {
+    constructor(app: VirtManagerApp, connectionId: String, vmName: String) :
+        this(vmName, { password -> openVncDisplay(app, connectionId, vmName, password) })
+
     private val _state = MutableStateFlow(VncUiState())
     val state = _state.asStateFlow()
 
@@ -41,6 +50,9 @@ class VncViewModel(
     private var pixels: IntArray? = null
     private var back = 0
 
+    /** The connection attempt in progress, if any. Declared before init, which starts the first one. */
+    private var attempt: Job? = null
+
     init {
         viewModelScope.launch(Dispatchers.Default) {
             for (unit in frames) render()
@@ -48,39 +60,29 @@ class VncViewModel(
         start(null)
     }
 
-    fun start(password: String?) = viewModelScope.launch {
-        _state.update { it.copy(status = "Opening tunnel…", error = null, needsPassword = false) }
-        try {
-            val conn = app.connections.connect(connectionId)
-            val def = conn.virsh.definition(vmName)
-            val vnc = def.vnc ?: error("This VM has no VNC display")
-            if (vnc.hasPassword && password == null) {
-                _state.update { it.copy(needsPassword = true, status = "Password required") }
-                return@launch
+    /**
+     * Starts a connection attempt. An attempt still in progress is cancelled first: two attempts
+     * finishing one after the other would each start a client, and only the last one is ever closed.
+     */
+    private fun start(password: String?) {
+        attempt?.cancel()
+        attempt = viewModelScope.launch {
+            _state.update { it.copy(status = "Opening tunnel…", error = null, needsPassword = false) }
+            try {
+                val transport = openDisplay(password)
+                if (transport == null) {
+                    _state.update { it.copy(needsPassword = true, status = "Password required") }
+                    return@launch
+                }
+                _state.update { it.copy(status = "Connecting to display…") }
+                val c = RfbClient({ transport }, password, listener(++generation))
+                client = c
+                thread(name = "vnc-$vmName", isDaemon = true) { c.run() }
+            } catch (e: CancellationException) {
+                throw e // replaced by a newer attempt, or the screen is gone: not a failure to show
+            } catch (t: Throwable) {
+                _state.update { it.copy(status = "Failed", error = ConnectionManager.friendly(t)) }
             }
-            // Look the display up afresh on every (re)connect: after a restart of the VM its
-            // automatic port may have changed. The display is reached over an SSH channel, not a
-            // local port forward, which any other app on the device could connect to.
-            val channel = if (vnc.socket != null) {
-                conn.ssh.openSocketStream(vnc.socket)
-            } else {
-                val remote = vnc.port ?: conn.virsh.vncDisplay(vmName)?.let { d ->
-                    d.substringAfterLast(':').toIntOrNull()?.let { 5900 + it }
-                } ?: error("The VM's VNC port is unknown (is it running?)")
-                val listen = vnc.listen?.takeUnless { it == "0.0.0.0" || it == "::" || it.isBlank() } ?: "127.0.0.1"
-                conn.ssh.openStream(listen, remote)
-            }
-            _state.update { it.copy(status = "Connecting to display…") }
-            val transport = object : RfbClient.Transport {
-                override val input = channel.input
-                override val output = channel.output
-                override fun close() = channel.close()
-            }
-            val c = RfbClient({ transport }, password, listener(++generation))
-            client = c
-            thread(name = "vnc-$vmName", isDaemon = true) { c.run() }
-        } catch (t: Throwable) {
-            _state.update { it.copy(status = "Failed", error = ConnectionManager.friendly(t)) }
         }
     }
 
@@ -154,5 +156,38 @@ class VncViewModel(
     override fun onCleared() {
         client?.close()
         frames.close()
+    }
+}
+
+/**
+ * Opens a stream to [vmName]'s VNC display over the connection [connectionId], or returns null if
+ * the display has a password and [password] is null.
+ */
+private suspend fun openVncDisplay(
+    app: VirtManagerApp,
+    connectionId: String,
+    vmName: String,
+    password: String?,
+): RfbClient.Transport? {
+    val conn = app.connections.connect(connectionId)
+    val def = conn.virsh.definition(vmName)
+    val vnc = def.vnc ?: error("This VM has no VNC display")
+    if (vnc.hasPassword && password == null) return null
+    // Look the display up afresh on every (re)connect: after a restart of the VM its
+    // automatic port may have changed. The display is reached over an SSH channel, not a
+    // local port forward, which any other app on the device could connect to.
+    val channel = if (vnc.socket != null) {
+        conn.ssh.openSocketStream(vnc.socket)
+    } else {
+        val remote = vnc.port ?: conn.virsh.vncDisplay(vmName)?.let { d ->
+            d.substringAfterLast(':').toIntOrNull()?.let { 5900 + it }
+        } ?: error("The VM's VNC port is unknown (is it running?)")
+        val listen = vnc.listen?.takeUnless { it == "0.0.0.0" || it == "::" || it.isBlank() } ?: "127.0.0.1"
+        conn.ssh.openStream(listen, remote)
+    }
+    return object : RfbClient.Transport {
+        override val input = channel.input
+        override val output = channel.output
+        override fun close() = channel.close()
     }
 }
