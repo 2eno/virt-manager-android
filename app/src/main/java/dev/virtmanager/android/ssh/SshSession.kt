@@ -14,10 +14,14 @@ import dev.virtmanager.android.libvirt.ExecResult
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
+import org.bouncycastle.crypto.params.Ed25519PrivateKeyParameters
+import org.bouncycastle.crypto.util.OpenSSHPrivateKeyUtil
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
 import java.io.OutputStream
+import java.security.SecureRandom
+import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicReference
 
@@ -71,15 +75,26 @@ object SshCrypto {
 
     data class GeneratedKey(val privateKeyPem: String, val publicKeyLine: String, val fingerprint: String)
 
+    /**
+     * Makes a new Ed25519 key, unencrypted, in the OpenSSH format, laid out as ssh-keygen writes
+     * it but with no comment inside. JSch can't write Ed25519 private keys (its
+     * KeyPairEdDSA.getPrivateKey throws), so Bouncy Castle makes and encodes the key, as JSch's
+     * own generator would. The key is then read back the way a connection loads it, which gives
+     * the public key line and fingerprint.
+     */
     fun generateEd25519(comment: String): GeneratedKey {
         configure()
-        val jsch = JSch()
-        val kp = KeyPair.genKeyPair(jsch, KeyPair.ED25519)
-        val priv = ByteArrayOutputStream().also { kp.writePrivateKey(it) }.toString(Charsets.UTF_8.name())
-        val pub = ByteArrayOutputStream().also { kp.writePublicKey(it, comment) }.toString(Charsets.UTF_8.name()).trim()
-        val fp = kp.fingerPrint ?: ""
-        kp.dispose()
-        return GeneratedKey(priv, pub, fp)
+        val blob = OpenSSHPrivateKeyUtil.encodePrivateKey(Ed25519PrivateKeyParameters(SecureRandom()))
+        // "\n" on every platform: OpenSSH doesn't read this format with CRLF line ends.
+        val body = Base64.getEncoder().encodeToString(blob).chunked(70).joinToString("\n")
+        val priv = "-----BEGIN OPENSSH PRIVATE KEY-----\n$body\n-----END OPENSSH PRIVATE KEY-----\n"
+        val kp = KeyPair.load(JSch(), priv.toByteArray(), null)
+        try {
+            val pub = ByteArrayOutputStream().also { kp.writePublicKey(it, comment) }.toString(Charsets.UTF_8.name()).trim()
+            return GeneratedKey(priv, pub, kp.fingerPrint ?: "")
+        } finally {
+            kp.dispose()
+        }
     }
 
     fun publicKeyFor(privateKey: String, passphrase: String?, comment: String): String? = runCatching {
