@@ -261,6 +261,56 @@ object Parsers {
         return SnapshotFiles(memory != null || overlays.isNotEmpty(), memory, overlays, base, media)
     }
 
+    /**
+     * The files behind each disk of a domain XML, CD-ROMs and floppies included. A running VM's
+     * live XML lists each disk's whole backing chain, down to an empty `<backingStore/>`; the
+     * saved configuration usually lists none of it.
+     */
+    fun parseDiskFiles(xml: String): List<DiskFiles> =
+        parseXml(xml).child("devices")?.children("disk").orEmpty().mapNotNull { d ->
+            val src = d.child("source") ?: return@mapNotNull null
+            val type = d.attr("type") ?: "file"
+            val volume = if (type == "volume") src.attr("pool")?.let { pool -> src.attr("volume")?.let { pool to it } } else null
+            val own = when (type) {
+                "file" -> src.attr("file")
+                "block" -> src.attr("dev")
+                "network" -> src.attr("name")
+                "volume" -> volume?.let { "${it.first}/${it.second}" }
+                else -> null
+            } ?: return@mapNotNull null
+            val files = mutableListOf(own)
+            val formats = mutableListOf(d.child("driver")?.attr("type"))
+            var ended = false
+            var store = d.child("backingStore")
+            while (store != null) {
+                val s = store.child("source")
+                if (s == null) {
+                    ended = true
+                    break
+                }
+                files += s.attr("file") ?: s.attr("dev") ?: s.attr("name") ?: break
+                formats += store.child("format")?.attr("type")
+                store = store.child("backingStore")
+            }
+            DiskFiles(files, formats, ended, volume)
+        }
+
+    /**
+     * A volume's path, format and backing file from `virsh vol-dumpxml` (libvirt lists one
+     * level); null without a path.
+     */
+    fun parseVolumeBacking(xml: String): VolumeBacking? {
+        val root = parseXml(xml)
+        val target = root.child("target")
+        val store = root.child("backingStore")
+        return VolumeBacking(
+            path = target?.child("path")?.text() ?: return null,
+            format = target.child("format")?.attr("type"),
+            backing = store?.child("path")?.text(),
+            backingFormat = store?.child("format")?.attr("type"),
+        )
+    }
+
     // ---------------------------------------------------------------------------------------
     // XML
     // ---------------------------------------------------------------------------------------
