@@ -15,6 +15,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
 import javax.crypto.Cipher
 import javax.crypto.spec.SecretKeySpec
+import kotlin.concurrent.thread
 
 /**
  * A small RFB (VNC) 3.3/3.7/3.8 client. Supports None and VNC authentication and the Raw,
@@ -95,11 +96,18 @@ class RfbClient(
         }
     }
 
+    /**
+     * Stops the client; callable from any thread. Closing an SSH channel writes to the network,
+     * which Android forbids on the UI thread: JSch would drop the close silently and the server
+     * would keep the channel open. The transport is therefore closed on a thread of its own.
+     */
     fun close() {
         closedByUser = true
         running = false
         writer.shutdown()
-        runCatching { transport?.close() }
+        // Not open yet: run() closes it once it is.
+        val t = transport ?: return
+        thread(name = "rfb-close", isDaemon = true) { runCatching { t.close() } }
     }
 
     // --- Handshake -------------------------------------------------------------------------

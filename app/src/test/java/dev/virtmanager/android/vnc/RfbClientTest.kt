@@ -2,11 +2,14 @@ package dev.virtmanager.android.vnc
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.ServerSocket
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -138,5 +141,47 @@ class RfbClientTest {
         assertTrue(disconnected.await(5, TimeUnit.SECONDS))
         assertNull(errorHolder[0])
         server.close()
+    }
+
+    /**
+     * close() is called from the UI thread on Android, and closing an SSH channel writes to the
+     * network there: it must close the connection on another thread, and still close it.
+     */
+    @Test fun closeClosesTheConnectionOffTheCallersThread() {
+        val reading = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        val closedOn = arrayOfNulls<Thread>(1)
+        val transport = object : RfbClient.Transport {
+            override val input: InputStream = object : InputStream() {
+                override fun read(): Int {
+                    reading.countDown()
+                    closed.await()
+                    return -1
+                }
+            }
+            override val output: OutputStream = OutputStream.nullOutputStream()
+            override fun close() {
+                if (closedOn[0] == null) closedOn[0] = Thread.currentThread()
+                closed.countDown()
+            }
+        }
+        val disconnected = CountDownLatch(1)
+        val errorHolder = arrayOfNulls<Throwable>(1)
+        val client = RfbClient({ transport }, null, object : RfbClient.Listener {
+            override fun onConnected(width: Int, height: Int, name: String) = Unit
+            override fun onResize(width: Int, height: Int) = Unit
+            override fun onFrame() = Unit
+            override fun onDisconnected(error: Throwable?) {
+                errorHolder[0] = error
+                disconnected.countDown()
+            }
+        })
+        thread { client.run() }
+        assertTrue(reading.await(5, TimeUnit.SECONDS)) // waiting for the server's greeting
+        client.close()
+        assertTrue("connection not closed", closed.await(5, TimeUnit.SECONDS))
+        assertNotSame("closed on the caller's thread", Thread.currentThread(), closedOn[0])
+        assertTrue(disconnected.await(5, TimeUnit.SECONDS))
+        assertNull("closed by the user is not an error", errorHolder[0])
     }
 }
