@@ -144,23 +144,75 @@ class VirshClient(
 
     // --- Domains ---------------------------------------------------------------------------
 
-    suspend fun domInfo(name: String) = Parsers.parseDomInfo(virsh("dominfo", name))
+    /**
+     * The argument that makes virsh act on the domain named [name]. virsh reads a domain argument
+     * as an ID first, then as a UUID, and only then as a name (virshLookupDomainInternal in
+     * libvirt's tools/virsh-util.c): given "2", it acts on the running domain whose ID is 2,
+     * whatever that domain is called. A name virsh could read as an ID or a UUID (see
+     * [isReadableAsIdOrUuid]) is therefore replaced by the domain's own UUID; any other name is
+     * returned as it is, without asking the host.
+     *
+     * @throws VirshException if no domain is named [name], or the domains can't be listed.
+     */
+    internal suspend fun domainArg(name: String): String =
+        domainArgs(listOf(name)).single() ?: throw VirshException("failed to get domain '$name'")
+
+    /**
+     * [domainArg] for several names, with one host call at most. An entry is null when no domain
+     * is named so.
+     *
+     * @throws VirshException if the domains can't be listed.
+     */
+    private suspend fun domainArgs(names: List<String>): List<String?> {
+        if (names.none(::isReadableAsIdOrUuid)) return names
+        val domains = domainList()
+        return names.map { name -> if (isReadableAsIdOrUuid(name)) domains.named(name)?.uuid else name }
+    }
+
+    /** A domain as `virsh list --uuid --name` shows it. */
+    private data class ListedDomain(val uuid: String, val name: String)
+
+    /**
+     * The domain named [name]. If none matches exactly, the padding of libvirt before 7.0 is
+     * ignored, but only when that leaves a single candidate: "2" and "2 " would both match.
+     */
+    private fun List<ListedDomain>.named(name: String): ListedDomain? =
+        firstOrNull { it.name == name } ?: filter { it.name.trimEnd() == name }.singleOrNull()
+
+    /**
+     * Every domain, running or not, with its UUID. virsh prints "<uuid> <name>" for each one;
+     * before libvirt 7.0 it pads the name with spaces to 30 characters, which is kept here.
+     *
+     * @throws VirshException if virsh fails or prints a line of another form: a domain missing
+     *   from the list could make a shared disk look unused (see [diskUsers]).
+     */
+    private suspend fun domainList(): List<ListedDomain> =
+        virsh("list", "--all", "--uuid", "--name").lines().filter { it.isNotBlank() }.map { line ->
+            if (line.length <= UUID_LENGTH + 1 || line[UUID_LENGTH] != ' ') {
+                throw VirshException("Unexpected line from virsh list --uuid --name: $line")
+            }
+            ListedDomain(line.substring(0, UUID_LENGTH), line.substring(UUID_LENGTH + 1))
+        }
+
+    suspend fun domInfo(name: String) = Parsers.parseDomInfo(virsh("dominfo", domainArg(name)))
     /**
      * The domain XML. The persistent ([inactive]) form is what edits are based on, so it includes
      * secrets such as VNC/SPICE passwords: without `--security-info` they would be silently lost
      * when the edited XML is defined again.
      */
-    suspend fun dumpXml(name: String, inactive: Boolean = false): String =
-        if (inactive) virsh("dumpxml", "--inactive", "--security-info", name) else virsh("dumpxml", name)
+    suspend fun dumpXml(name: String, inactive: Boolean = false): String {
+        val dom = domainArg(name)
+        return if (inactive) virsh("dumpxml", "--inactive", "--security-info", dom) else virsh("dumpxml", dom)
+    }
 
     suspend fun definition(name: String) = Parsers.parseDomainXml(dumpXml(name))
 
     suspend fun domStats(name: String): DomainStats? =
         Parsers.parseDomStats(
-            virsh("domstats", "--raw", "--state", "--cpu-total", "--balloon", "--vcpu", "--interface", "--block", name),
+            virsh("domstats", "--raw", "--state", "--cpu-total", "--balloon", "--vcpu", "--interface", "--block", domainArg(name)),
         ).firstOrNull()
 
-    suspend fun start(name: String) = virsh("start", name)
+    suspend fun start(name: String) = virsh("start", domainArg(name))
 
     /**
      * Starts a VM like virt-manager does: any inactive libvirt network it is attached to is
@@ -219,23 +271,27 @@ class VirshClient(
         }
     }
 
-    suspend fun clearSetupMarker(name: String) = virsh("metadata", name, SetupMarker.NS, "--config", "--remove")
+    suspend fun clearSetupMarker(name: String) = virsh("metadata", domainArg(name), SetupMarker.NS, "--config", "--remove")
 
-    /** Which of the (shut off) VMs [names] still have their setup pending; one virsh call. */
+    /**
+     * Which of the (shut off) VMs [names] still have their setup pending; one virsh call, and one
+     * more when a name has to be looked up (see [domainArg]).
+     */
     suspend fun pendingSetups(names: List<String>): Set<String> {
         if (names.isEmpty()) return emptySet()
-        val out = script(names.map { listOf("metadata", it, SetupMarker.NS, "--config") })
-        return names.zip(out).filter { it.second != null }.map { it.first }.toSet()
+        val known = names.zip(domainArgs(names)).mapNotNull { (name, dom) -> dom?.let { name to it } }
+        val out = script(known.map { (_, dom) -> listOf("metadata", dom, SetupMarker.NS, "--config") })
+        return known.zip(out).filter { it.second != null }.map { it.first.first }.toSet()
     }
-    suspend fun shutdown(name: String) = virsh("shutdown", name)
-    suspend fun reboot(name: String) = virsh("reboot", name)
-    suspend fun reset(name: String) = virsh("reset", name)
-    suspend fun destroy(name: String) = virsh("destroy", name)
-    suspend fun suspend(name: String) = virsh("suspend", name)
-    suspend fun resume(name: String) = virsh("resume", name)
-    suspend fun managedSave(name: String) = virsh("managedsave", name)
+    suspend fun shutdown(name: String) = virsh("shutdown", domainArg(name))
+    suspend fun reboot(name: String) = virsh("reboot", domainArg(name))
+    suspend fun reset(name: String) = virsh("reset", domainArg(name))
+    suspend fun destroy(name: String) = virsh("destroy", domainArg(name))
+    suspend fun suspend(name: String) = virsh("suspend", domainArg(name))
+    suspend fun resume(name: String) = virsh("resume", domainArg(name))
+    suspend fun managedSave(name: String) = virsh("managedsave", domainArg(name))
     suspend fun setAutostart(name: String, enabled: Boolean) =
-        if (enabled) virsh("autostart", name) else virsh("autostart", "--disable", name)
+        if (enabled) virsh("autostart", domainArg(name)) else virsh("autostart", "--disable", domainArg(name))
 
     /** What [deleteDomain] did; [notDeleted] lists files that are still on the host and why. */
     data class DeleteReport(val deleted: List<String>, val notDeleted: List<Pair<String, String>>)
@@ -287,10 +343,13 @@ class VirshClient(
             listOf("--nvram"),
             emptyList(),
         )
+        // A VM that is already gone (a transient one stops existing when forced off) has nothing
+        // left to remove, as when the undefine below fails because it is gone.
+        val dom = domainArgs(listOf(name)).single() ?: return
         var lastError = "undefine failed"
         for (flags in flagSets) {
-            val r = runner.run(virshCommand(listOf("undefine", name) + flags), null)
-            if (r.ok || !exists(name)) return
+            val r = runner.run(virshCommand(listOf("undefine", dom) + flags), null)
+            if (r.ok || !isDefined(dom)) return
             lastError = cleanError(r.stderr.ifBlank { r.stdout })
             val unsupported = lastError.contains("doesn't support option", true) || lastError.contains("unsupported flags", true) ||
                 lastError.contains("unknown option", true)
@@ -299,7 +358,13 @@ class VirshClient(
         throw VirshException(lastError)
     }
 
-    suspend fun exists(name: String): Boolean = runner.run(virshCommand(listOf("domuuid", name)), null).ok
+    suspend fun exists(name: String): Boolean {
+        val dom = runCatching { domainArgs(listOf(name)).single() }.getOrNull() ?: return false
+        return isDefined(dom)
+    }
+
+    /** Whether a domain answers to [dom], an argument from [domainArg]. */
+    private suspend fun isDefined(dom: String): Boolean = runner.run(virshCommand(listOf("domuuid", dom)), null).ok
 
     /** A disk image that deleting the VM can remove; [sharedWith] lists other VMs using it. */
     data class DiskCandidate(val target: String, val path: String, val sharedWith: List<String>)
@@ -319,9 +384,10 @@ class VirshClient(
         }
         // External snapshots leave the older images and memory files behind the current disk.
         val diskTargets = resolved.map { it.first }.toSet()
-        val snapshotNames = runCatching { virsh("snapshot-list", "--name", name).lines().map { it.trim() }.filter { it.isNotEmpty() } }
+        val dom = domainArg(name)
+        val snapshotNames = runCatching { virsh("snapshot-list", "--name", dom).lines().map { it.trim() }.filter { it.isNotEmpty() } }
             .getOrDefault(emptyList())
-        val extra = snapshotFiles(name, snapshotNames).flatMap { (snap, f) ->
+        val extra = snapshotFiles(dom, snapshotNames).flatMap { (snap, f) ->
             (f.overlays + f.base).filterKeys { it in diskTargets }.map { (t, p) -> Triple(t, p, setOf(p)) } +
                 listOfNotNull(f.memory?.let { Triple("memory of $snap", it, setOf(it)) })
         }
@@ -343,43 +409,49 @@ class VirshClient(
      */
     suspend fun diskUsers(except: String, paths: List<String>): Map<String, List<String>> {
         if (paths.isEmpty()) return emptyMap()
-        val names = virsh("list", "--all", "--name").lines().map { it.trim() }.filter { it.isNotEmpty() && it != except }
-        val xmls = script(names.map { listOf("dumpxml", "--inactive", it) })
+        // Read by UUID, as a VM named "2" would be read as the one whose ID is 2 (see domainArg).
+        val domains = domainList()
+        val self = domains.named(except)
+        val others = domains.filter { it != self }
+        val xmls = script(others.map { listOf("dumpxml", "--inactive", it.uuid) })
         val usage = mutableMapOf<String, MutableList<String>>()
-        names.zip(xmls).forEach { (vm, xml) ->
+        others.zip(xmls).forEach { (vm, xml) ->
             val sources = xml?.let { runCatching { Parsers.parseDomainXml(it).disks.mapNotNull { d -> d.source } }.getOrNull() }.orEmpty()
-            paths.filter { it in sources }.forEach { usage.getOrPut(it) { mutableListOf() } += vm }
+            paths.filter { it in sources }.forEach { usage.getOrPut(it) { mutableListOf() } += vm.name.trimEnd() }
         }
         return usage
     }
 
-    suspend fun rename(name: String, newName: String) = virsh("domrename", name, newName)
+    suspend fun rename(name: String, newName: String) = virsh("domrename", domainArg(name), newName)
 
     suspend fun defineXml(xml: String) = virsh("define", "/dev/stdin", stdin = xml)
 
     /** Shell command that attaches to the guest's serial console; run it in a PTY. */
-    fun consoleCommand(name: String): String = virshCommand(listOf("console", "--force", name))
+    suspend fun consoleCommand(name: String): String = virshCommand(listOf("console", "--force", domainArg(name)))
 
     suspend fun vncDisplay(name: String): String? =
-        runCatching { virsh("vncdisplay", name).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+        runCatching { virsh("vncdisplay", domainArg(name)).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
 
     suspend fun changeMedia(name: String, target: String, isoPath: String?) {
-        if (isoPath.isNullOrBlank()) virsh("change-media", name, target, "--eject", "--force")
-        else virsh("change-media", name, target, isoPath, "--insert", "--force")
+        val dom = domainArg(name)
+        if (isoPath.isNullOrBlank()) virsh("change-media", dom, target, "--eject", "--force")
+        else virsh("change-media", dom, target, isoPath, "--insert", "--force")
     }
 
     // --- Snapshots -------------------------------------------------------------------------
 
     suspend fun snapshots(name: String): List<Snapshot> {
-        val current = runCatching { virsh("snapshot-current", "--name", name).trim() }.getOrNull()
-        val list = Parsers.parseSnapshotList(virshTable("snapshot-list", name), current)
-        val files = snapshotFiles(name, list.map { it.name })
+        val dom = domainArg(name)
+        val current = runCatching { virsh("snapshot-current", "--name", dom).trim() }.getOrNull()
+        val list = Parsers.parseSnapshotList(virshTable("snapshot-list", dom), current)
+        val files = snapshotFiles(dom, list.map { it.name })
         return list.map { s -> s.copy(external = files[s.name]?.external == true) }
     }
 
-    private suspend fun snapshotFiles(name: String, snapshots: List<String>): Map<String, SnapshotFiles> {
+    /** @param dom the domain as [domainArg] gives it. */
+    private suspend fun snapshotFiles(dom: String, snapshots: List<String>): Map<String, SnapshotFiles> {
         if (snapshots.isEmpty()) return emptyMap()
-        val xmls = script(snapshots.map { listOf("snapshot-dumpxml", name, it) })
+        val xmls = script(snapshots.map { listOf("snapshot-dumpxml", dom, it) })
         return snapshots.zip(xmls).mapNotNull { (s, xml) -> xml?.let { runCatching { s to Parsers.parseSnapshotXml(it) }.getOrNull() } }.toMap()
     }
 
@@ -409,7 +481,7 @@ class VirshClient(
      * @throws VirshException when virsh fails.
      */
     suspend fun createSnapshot(name: String, snapshot: String, description: String?): SnapshotKind {
-        val base = mutableListOf("snapshot-create-as", name, snapshot)
+        val base = mutableListOf("snapshot-create-as", domainArg(name), snapshot)
         if (!description.isNullOrBlank()) base += listOf("--description", description)
         try {
             virsh(*base.toTypedArray())
@@ -493,14 +565,14 @@ class VirshClient(
     }
 
     suspend fun revertSnapshot(name: String, snapshot: String) {
-        virsh("snapshot-revert", name, snapshot)
+        virsh("snapshot-revert", domainArg(name), snapshot)
         // Best effort: a failed repair must not make the revert look failed.
         runCatching { restoreSnapshotMedia(name, snapshot) }
     }
 
     suspend fun deleteSnapshot(name: String, snapshot: String) {
         restoreSnapshotMedia(name, snapshot)
-        virsh("snapshot-delete", name, snapshot)
+        virsh("snapshot-delete", domainArg(name), snapshot)
     }
 
     /**
@@ -510,10 +582,11 @@ class VirshClient(
      * is shut down. Returns whether anything was repaired.
      */
     suspend fun restoreSnapshotMedia(name: String, snapshot: String): Boolean {
-        val snapXml = runCatching { virsh("snapshot-dumpxml", "--security-info", name, snapshot) }.getOrNull() ?: return false
+        val dom = domainArg(name)
+        val snapXml = runCatching { virsh("snapshot-dumpxml", "--security-info", dom, snapshot) }.getOrNull() ?: return false
         var repaired = false
         SnapshotRepair.fixSnapshot(snapXml)?.let { fixed ->
-            virsh("snapshot-create", name, "/dev/stdin", "--redefine", stdin = fixed)
+            virsh("snapshot-create", dom, "/dev/stdin", "--redefine", stdin = fixed)
             repaired = true
         }
         SnapshotRepair.fixDomain(dumpXml(name, inactive = true), snapXml)?.let { fixed ->
@@ -646,3 +719,16 @@ class VirshClient(
             runCatching { volumes(pool.name) }.getOrDefault(emptyList())
         }.filter { it.name.endsWith(".iso", ignoreCase = true) || it.path.endsWith(".iso", ignoreCase = true) }
 }
+
+/** Length of a UUID in its usual text form, which virsh tries as a UUID before a name. */
+private const val UUID_LENGTH = 36
+
+/**
+ * Whether virsh could read the domain argument [name] as something other than a name. virsh
+ * tries it as an ID if strtol reads all of it as a decimal integer (leading blanks, a sign and
+ * leading zeros allowed, so "2", "02" and "+2"), and as a UUID if it is 36 characters long.
+ * Some names that fit are not actually read as one (an integer too large for an ID, 36
+ * characters that aren't a UUID); treating them the same costs only a lookup.
+ */
+internal fun isReadableAsIdOrUuid(name: String): Boolean =
+    name.length == UUID_LENGTH || Regex("""\s*[+-]?[0-9]+""").matches(name)
