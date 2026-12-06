@@ -13,7 +13,7 @@
     <string name="password_connect">Verbinden</string>
     <string name="host_key_unknown_title">Unbekannter Host</string>
     <string name="host_key_changed_title">Host-Schlüssel geändert!</string>
-    <string name="host_key_unknown_message">Die Echtheit von %1$s kann nicht bestätigt werden. Vergleichen Sie den Fingerabdruck mit der Ausgabe von „%2$s“ auf dem Host.</string>
+    <string name="host_key_unknown_message">Die Echtheit von %1$s kann nicht bestätigt werden. Vergleiche den Fingerabdruck mit der Ausgabe von „%2$s“ auf dem Host.</string>
     <string name="host_key_changed_message">Der Host-Schlüssel von %1$s unterscheidet sich vom zuvor gespeicherten. Jemand könnte die Verbindung abfangen, oder der Host wurde neu installiert.</string>
     <string name="host_key_trust">Vertrauen</string>
     <string name="host_key_trust_new">Neuem Schlüssel vertrauen</string>
@@ -26,7 +26,7 @@
     <string name="theme_dark">Dunkel</string>
     <string name="connections_add">Verbindung hinzufügen</string>
     <string name="connections_empty_title">Noch keine Verbindungen</string>
-    <string name="connections_empty_message">Fügen Sie einen per SSH erreichbaren libvirt-Host hinzu. Ihr Telefon spricht mit virsh auf dem Host, genau wie die qemu+ssh://-Verbindungen von virt-manager.</string>
+    <string name="connections_empty_message">Füge einen per SSH erreichbaren libvirt-Host hinzu. Dein Telefon spricht mit virsh auf dem Host, genau wie die qemu+ssh://-Verbindungen von virt-manager.</string>
     <string name="connections_empty_action">Host hinzufügen</string>
     <string name="connections_address_via">%1$s über %2$s</string>
     <string name="connections_missing_jump_host">fehlender Jump-Host</string>

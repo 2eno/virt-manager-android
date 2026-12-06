@@ -53,7 +53,7 @@ class ConnectionsScreenTranslationTest {
     @Test fun theScreenIsInGerman() = assertScreenShows(
         themeButton = "Design",
         "Noch keine Verbindungen",
-        "Fügen Sie einen per SSH erreichbaren libvirt-Host hinzu. Ihr Telefon spricht mit virsh auf dem Host, genau wie die qemu+ssh://-Verbindungen von virt-manager.",
+        "Füge einen per SSH erreichbaren libvirt-Host hinzu. Dein Telefon spricht mit virsh auf dem Host, genau wie die qemu+ssh://-Verbindungen von virt-manager.",
         "Host hinzufügen",
         "Verbindung hinzufügen",
         "Virtuelle Maschinenverwaltung",
@@ -78,7 +78,7 @@ class ConnectionsScreenTranslationTest {
     @Config(qualifiers = "de")
     @Test fun theHostKeyDialogIsInGerman() = assertHostKeyDialogShows(
         "Unbekannter Host",
-        "Die Echtheit von $ADDRESS kann nicht bestätigt werden. Vergleichen Sie den Fingerabdruck mit der Ausgabe von „$COMMAND“ auf dem Host.",
+        "Die Echtheit von $ADDRESS kann nicht bestätigt werden. Vergleiche den Fingerabdruck mit der Ausgabe von „$COMMAND“ auf dem Host.",
         "Vertrauen",
         "Abbrechen",
     )
