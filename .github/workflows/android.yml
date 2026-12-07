@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+concurrency:
+  group: android-ci-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest

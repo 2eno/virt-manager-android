@@ -53,7 +53,12 @@ android {
             all { test ->
                 // Robolectric downloads android-all jars at runtime; use the same Central mirror.
                 test.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2")
-                test.systemProperty("roborazzi.test.record", "true")
+                // Screenshots are compared against docs/screenshots by default; -Precord re-records them.
+                if (project.hasProperty("record")) {
+                    test.systemProperty("roborazzi.test.record", "true")
+                } else {
+                    test.systemProperty("roborazzi.test.verify", "true")
+                }
             }
         }
     }
