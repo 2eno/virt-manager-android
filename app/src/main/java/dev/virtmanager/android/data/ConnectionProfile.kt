@@ -13,7 +13,7 @@ data class ConnectionProfile(
     val name: String,
     val host: String,
     val port: Int = 22,
-    val username: String = "root",
+    val username: String = "",
     val authMethod: AuthMethod = AuthMethod.PASSWORD,
     /** libvirt URI as seen from the SSH host, e.g. qemu:///system or qemu:///session. */
     val libvirtUri: String = "qemu:///system",

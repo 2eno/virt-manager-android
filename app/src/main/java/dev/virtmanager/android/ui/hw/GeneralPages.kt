@@ -138,7 +138,7 @@ fun CpusPage(state: ConfigState, vm: ConfigViewModel, setApply: (ApplyAction) ->
 
     val maxN = max.toIntOrNull() ?: 0
     val curN = current.toIntOrNull() ?: 0
-    val newTopo = if (manualTopology) CpuTopology(sockets.toIntOrNull() ?: 0, 1, cores.toIntOrNull() ?: 0, threads.toIntOrNull() ?: 0) else null
+    val newTopo = if (manualTopology) CpuTopology(sockets.toIntOrNull() ?: 0, topo?.dies ?: 1, cores.toIntOrNull() ?: 0, threads.toIntOrNull() ?: 0) else null
     val vcpuError = when {
         maxN < 1 -> "At least 1"
         curN !in 1..maxN -> "Between 1 and the maximum ($maxN)"
@@ -150,11 +150,12 @@ fun CpusPage(state: ConfigState, vm: ConfigViewModel, setApply: (ApplyAction) ->
         (mode == "custom" && model != cfg.cpuModel.orEmpty()) || newTopo != topo
     setApply(if (!dirty || vcpuError != null || topoError != null || modelError != null) null else { {
         vm.apply("CPUs saved") {
-            topology = null
+            // Only what changed is written: the rest of <cpu> (check, migratable, fallback,
+            // topology clusters …) stays as it is.
             setVcpus(curN, maxN)
-            cpuMode = mode
-            if (mode == "custom") cpuModel = model
-            topology = newTopo
+            if (mode != cfg.cpuMode) cpuMode = mode
+            if (mode == "custom" && model != cfg.cpuModel.orEmpty()) cpuModel = model
+            if (newTopo != topo) topology = newTopo
         }
     } })
 
@@ -199,7 +200,11 @@ fun MemoryPage(state: ConfigState, vm: ConfigViewModel, setApply: (ApplyAction) 
         else -> null
     }
     val dirty = cur != cfg.currentMemoryMiB || mx != cfg.maxMemoryMiB || shared != cfg.sharedMemory
-    setApply(if (!dirty || error != null) null else { { vm.apply("Memory saved") { setMemory(cur, mx); sharedMemory = shared } } })
+    setApply(if (!dirty || error != null) null else { { vm.apply("Memory saved") {
+            // Sizes that aren't whole MiB stay as they are unless the user changes them.
+            if (cur != cfg.currentMemoryMiB || mx != cfg.maxMemoryMiB) setMemory(cur, mx)
+            if (shared != cfg.sharedMemory) sharedMemory = shared
+        } } })
 
     FormSection("Memory") {
         Field("Current allocation (MiB)", current, { current = it }, number = true, error = error)

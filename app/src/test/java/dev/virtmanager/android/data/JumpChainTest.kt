@@ -7,7 +7,7 @@ import org.junit.Assert.fail
 import org.junit.Test
 
 class JumpChainTest {
-    private val nas = ConnectionProfile(id = "nas", name = "nas", host = "192.168.178.12", sshOnly = true)
+    private val nas = ConnectionProfile(id = "nas", name = "nas", host = "192.168.178.12", username = "root", sshOnly = true)
     private val kvm = ConnectionProfile(id = "kvm", name = "kvm", host = "10.0.20.5", jumpHostId = "nas")
     private val all = listOf(nas, kvm)
     private val lookup = { id: String -> all.firstOrNull { it.id == id } }

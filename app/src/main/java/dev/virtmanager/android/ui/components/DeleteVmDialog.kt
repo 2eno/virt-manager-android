@@ -38,7 +38,7 @@ import dev.virtmanager.android.ui.theme.MonoStyle
 
 /**
  * Confirms deleting a VM, like virt-manager's delete dialog: the VM's disk images are listed
- * with a checkbox each. Images that another VM also uses start unchecked and say which VM.
+ * with a checkbox each. Images that another VM uses, or may use, start unchecked and say which VM.
  * [disks] is null while they are being looked up, [lookupError] says why that failed;
  * [onConfirm] gets the paths to delete.
  */
@@ -57,7 +57,7 @@ fun DeleteVmDialog(
     var removeStorage by remember { mutableStateOf(deleteStorageByDefault) }
     var selected by remember { mutableStateOf<Set<String>?>(null) }
     LaunchedEffect(disks) {
-        if (disks != null && selected == null) selected = disks.filter { it.sharedWith.isEmpty() }.map { it.path }.toSet()
+        if (disks != null && selected == null) selected = disks.filterNot { it.keptByDefault }.map { it.path }.toSet()
     }
     val chosen = selected.orEmpty()
     AlertDialog(
@@ -96,7 +96,10 @@ fun DeleteVmDialog(
                                     checked = d.path in chosen,
                                     onChange = { on -> selected = if (on) chosen + d.path else chosen - d.path },
                                     mono = true,
-                                    warning = if (d.sharedWith.isNotEmpty()) "Also used by ${d.sharedWith.joinToString()}" else null,
+                                    warning = listOfNotNull(
+                                        d.sharedWith.takeIf { it.isNotEmpty() }?.let { "Also used by ${it.joinToString()}" },
+                                        d.maybeSharedWith.takeIf { it.isNotEmpty() }?.let { "May also be used by ${it.joinToString()} (couldn't be checked)" },
+                                    ).joinToString("\n").ifEmpty { null },
                                 )
                             }
                             Text(

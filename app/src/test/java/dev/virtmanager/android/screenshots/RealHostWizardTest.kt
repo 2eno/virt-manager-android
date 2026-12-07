@@ -3,7 +3,10 @@ package dev.virtmanager.android.screenshots
 import android.os.Looper
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDialog
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
@@ -356,9 +359,11 @@ class RealHostWizardTest {
         click("Apply")
         waitForText("RNG /dev/random")
 
-        // Cancel installation deletes the VM and its disks, but not the ISO.
+        // Cancel installation lists the VM's disks, checked, then deletes them, but not the ISO.
         click("Cancel installation")
-        waitForText("Install media (ISO files) are kept")
+        waitForText("Delete associated storage files") // shown once the disks are listed
+        // The disk added while customizing is listed too, checked; the Hardware tab behind also shows its path.
+        compose.onNode(hasText("hw-vm-1.qcow2", substring = true) and hasAnyAncestor(isDialog())).assertIsOn()
         clickButton("Cancel installation") // the dialog's confirm button
         compose.waitUntil(60_000) { idle(); virsh("list", "--all", "--name").lines().none { it == "hw-vm" } }
         val vols = virsh("vol-list", "default")
@@ -412,8 +417,11 @@ class RealHostWizardTest {
         click("setup-vm")
         waitForText("Begin installation")
         back()
-        click("Cancel installation") // in the leave dialog
-        waitForText("Install media (ISO files) are kept")
+        waitForText("Leave setup of")
+        // The leave dialog's button, not the banner's behind it.
+        compose.onNode(hasText("Cancel installation") and hasAnyAncestor(isDialog())).performClick()
+        idle()
+        waitForText("Delete associated storage files")
         clickButton("Cancel installation")
         compose.waitUntil(60_000) { idle(); virsh("list", "--all", "--name").lines().none { it == "setup-vm" } }
         waitForText("New VM")

@@ -63,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.virtmanager.android.libvirt.DomainState
+import dev.virtmanager.android.libvirt.VirshClient
 import dev.virtmanager.android.ui.app
 import dev.virtmanager.android.ui.components.ConfirmDialog
 import dev.virtmanager.android.ui.components.DeleteReportDialog
@@ -181,7 +182,11 @@ fun VmDetailScreen(
                 )
             }
             if (unfinishedSetup) {
-                CustomizeBanner(busy = state.busy, onBegin = vm::beginInstallation, onCancel = { cancelling = true })
+                CustomizeBanner(
+                    busy = state.busy,
+                    onBegin = vm::beginInstallation,
+                    onCancel = { cancelling = true; vm.loadDeleteCandidates() },
+                )
             } else Row(
                 Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -217,12 +222,12 @@ fun VmDetailScreen(
     }
 
     if (cancelling) {
-        ConfirmDialog(
-            title = "Cancel installation?",
-            message = "\"${state.name}\" and its disk images are deleted again. Install media (ISO files) are kept.",
-            confirmLabel = "Cancel installation",
-            destructive = true,
-            onConfirm = { cancelling = false; vm.cancelInstallation() },
+        CancelInstallationDialog(
+            name = state.name,
+            running = active,
+            disks = state.deleteCandidates,
+            lookupError = state.deleteLookupError,
+            onConfirm = { cancelling = false; vm.delete(it) },
             onDismiss = { cancelling = false },
         )
     }
@@ -239,7 +244,7 @@ fun VmDetailScreen(
             },
             confirmButton = { TextButton(onClick = { leaving = false; onBack() }) { Text("Finish later") } },
             dismissButton = {
-                TextButton(onClick = { leaving = false; cancelling = true }) {
+                TextButton(onClick = { leaving = false; cancelling = true; vm.loadDeleteCandidates() }) {
                     Text("Cancel installation", color = MaterialTheme.colorScheme.error)
                 }
             },
@@ -305,6 +310,34 @@ private fun CustomizeBanner(busy: Boolean, onBegin: () -> Unit, onCancel: () -> 
         }
     }
 }
+
+/**
+ * Confirms virt-manager's "Cancel installation", which deletes the VM, with the delete dialog: the
+ * files deleting the VM can remove (its disk images, and the files its snapshots left behind) are
+ * listed and start checked; files another VM uses, or may use, start unchecked. The caller looks
+ * them up when the dialog opens, since disks may have been added while customizing: [disks] is
+ * null until then. [lookupError] says why the lookup failed, with [disks] empty: only the VM
+ * definition is deleted then. [onConfirm] gets the paths to delete.
+ */
+@Composable
+internal fun CancelInstallationDialog(
+    name: String,
+    running: Boolean,
+    disks: List<VirshClient.DiskCandidate>?,
+    lookupError: String?,
+    onConfirm: (deletePaths: List<String>) -> Unit,
+    onDismiss: () -> Unit,
+) = DeleteVmDialog(
+    name = name,
+    running = running,
+    disks = disks,
+    onConfirm = onConfirm,
+    onDismiss = onDismiss,
+    title = "Cancel installation?",
+    confirmLabel = "Cancel installation",
+    deleteStorageByDefault = true,
+    lookupError = lookupError,
+)
 
 /** virt-manager's "The emulator may not have search permissions for the path" offer. */
 @Composable
