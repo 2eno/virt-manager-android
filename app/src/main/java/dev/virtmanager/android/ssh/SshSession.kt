@@ -11,6 +11,7 @@ import com.jcraft.jsch.Session
 import com.jcraft.jsch.UserInfo
 import dev.virtmanager.android.libvirt.CommandRunner
 import dev.virtmanager.android.libvirt.ExecResult
+import dev.virtmanager.android.util.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -119,8 +120,10 @@ class SshSession private constructor(
 
     val isConnected: Boolean get() = session.isConnected && (via?.isConnected ?: true)
 
-    /** Runs [command] on an "exec" channel; see [ExecRunner] for the limits and cancellation. */
-    override suspend fun run(command: String, stdin: String?): ExecResult = commands.run(command, stdin)
+    override suspend fun run(command: String, stdin: String?): ExecResult =
+        commands.run(command, stdin).also {
+            if (it.exitCode != 0) AppLog.d(TAG, "exec on $target ended with exit code ${it.exitCode} (stderr ${it.stderr.length} chars)")
+        }
 
     /** An interactive channel with a PTY, used for the serial console. */
     class PtyChannel internal constructor(private val channel: ChannelExec) {
@@ -191,6 +194,7 @@ class SshSession private constructor(
 
     companion object {
         private const val KEEPALIVE_MS = 20_000
+        private const val TAG = "Ssh"
 
         /**
          * How long a command may run. The slowest legitimate ones write the VM's used RAM to
@@ -214,8 +218,32 @@ class SshSession private constructor(
             knownHosts: KnownHosts,
             via: SshSession? = null,
             verifier: HostKeyVerifier,
+        ): SshSession {
+            AppLog.i(TAG, "connecting to $target${if (via != null) " via jump host" else ""}, auth: ${authMethods(target)}")
+            try {
+                return connectOnIo(target, knownHosts, via, verifier).also { AppLog.i(TAG, "connected to $target") }
+            } catch (t: Throwable) {
+                AppLog.w(TAG, "connecting to $target failed", t)
+                throw t
+            }
+        }
+
+        private fun authMethods(t: SshTarget) = listOfNotNull(
+            "key".takeIf { !t.privateKey.isNullOrBlank() },
+            "password".takeIf { !t.password.isNullOrEmpty() },
+        ).joinToString("+").ifEmpty { "none" }
+
+        private suspend fun connectOnIo(
+            target: SshTarget,
+            knownHosts: KnownHosts,
+            via: SshSession?,
+            verifier: HostKeyVerifier,
         ): SshSession = openOnIo(close = { it.session.disconnect() }) {
             SshCrypto.configure()
+            // Whatever ends up in an exception message or a log line must not show these.
+            AppLog.registerSecret(target.password)
+            AppLog.registerSecret(target.keyPassphrase)
+            AppLog.registerSecret(target.privateKey)
             val jsch = JSch()
             if (!target.privateKey.isNullOrBlank()) {
                 jsch.addIdentity(
@@ -326,7 +354,10 @@ internal class TofuRepository(
             val stored = store.lookup(id)
             if (stored != null && stored.second == encoded) return HostKeyRepository.OK
             val name = host.removePrefix("[").substringBefore("]")
-            val accepted = verifier.verify(name, port, hk.type, hk.getFingerPrint(jsch), changed = stored != null)
+            val changed = stored != null
+            AppLog.i("Ssh", "host key prompt for $name:$port (${hk.type}, ${if (changed) "CHANGED key" else "new key"})")
+            val accepted = verifier.verify(name, port, hk.type, hk.getFingerPrint(jsch), changed = changed)
+            AppLog.i("Ssh", "host key for $name:$port ${if (accepted) "accepted" else "rejected"}")
             if (!accepted) return if (stored != null) HostKeyRepository.CHANGED else HostKeyRepository.NOT_INCLUDED
             store.save(id, hk.type, encoded)
             return HostKeyRepository.OK
