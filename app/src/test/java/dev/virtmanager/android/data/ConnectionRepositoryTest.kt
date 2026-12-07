@@ -58,7 +58,7 @@ class ConnectionRepositoryTest {
         raw(connectionsKey, """[{"id":"x","name":"N","host":"h","fromTheFuture":{"a":[1,2]},"port":2222}]""")
         val p = repo.connections.first().single()
         assertEquals(2222, p.port)
-        assertEquals("root", p.username)
+        assertEquals(ConnectionProfile(name = "N", host = "h").username, p.username)
     }
 
     @Test fun missingOptionalFieldsUseDefaults() = runBlocking {
