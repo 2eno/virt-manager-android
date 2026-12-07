@@ -17,3 +17,10 @@
     *** Companion;
     kotlinx.serialization.KSerializer serializer(...);
 }
+
+# Generated $$serializer classes and Companion.serializer() are looked up reflectively
+# (e.g. for polymorphic / navigation-typed routes); keep them from being renamed or removed.
+-keepclassmembers class **$$serializer { *; }
+-keepclasseswithmembers class ** {
+    kotlinx.serialization.KSerializer serializer(...);
+}
