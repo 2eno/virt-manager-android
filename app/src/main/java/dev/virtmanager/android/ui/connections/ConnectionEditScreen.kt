@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.DropdownMenuItem
@@ -43,7 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -200,7 +201,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                     supportingText = { Text(uriPresets.firstOrNull { it.first == uri }?.second ?: "Custom URI") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(uriMenu) },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryEditable),
+                    modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable),
                 )
                 ExposedDropdownMenu(expanded = uriMenu, onDismissRequest = { uriMenu = false }) {
                     uriPresets.forEach { (value, label) ->
@@ -334,7 +335,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                             label = { Text("Jump host") },
                             supportingText = { Text("Its own login and host key are used for the first hop; it needs AllowTcpForwarding") },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(jumpMenu) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                            modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
                         )
                         ExposedDropdownMenu(expanded = jumpMenu, onDismissRequest = { jumpMenu = false }) {
                             DropdownMenuItem(text = { Text("None (direct connection)") }, onClick = { jumpHostId = null; jumpMenu = false })
