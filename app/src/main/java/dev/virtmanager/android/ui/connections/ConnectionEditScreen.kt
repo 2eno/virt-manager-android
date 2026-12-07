@@ -92,7 +92,12 @@ private val uriPresets = listOf(
 @Composable
 fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
     val app = app()
-    val scope = rememberCoroutineScope()
+    // Coroutines launched in `scope` set state after their background work. In the app they resume
+    // on the main thread anyway; under the Compose test rule, whose dispatcher is unconfined, they
+    // resumed on the worker thread, and the public key dialog was at times composed there, which
+    // fails ("Can't create handler inside thread"). Main.immediate keeps them on the main thread,
+    // without an extra dispatch when launched from a click.
+    val scope = rememberCoroutineScope { Dispatchers.Main.immediate }
     val context = LocalContext.current
 
     var loaded by remember { mutableStateOf(connectionId == null) }
