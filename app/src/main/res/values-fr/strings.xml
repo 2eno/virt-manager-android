@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Shared actions -->
+    <string name="action_cancel">Annuler</string>
+    <string name="action_ok">OK</string>
+    <string name="action_delete">Supprimer</string>
+    <string name="action_edit">Modifier</string>
+    <string name="action_more">Plus d’options</string>
+    <string name="action_dismiss">Fermer</string>
+
+    <!-- Shared dialogs (ui/components/Dialogs.kt) -->
+    <string name="password_label">Mot de passe</string>
+    <string name="password_connect">Connecter</string>
+    <string name="host_key_unknown_title">Hôte inconnu</string>
+    <string name="host_key_changed_title">Clé d’hôte modifiée !</string>
+    <string name="host_key_unknown_message">L’authenticité de %1$s ne peut pas être établie. Comparez l’empreinte avec la sortie de « %2$s » sur l’hôte.</string>
+    <string name="host_key_changed_message">La clé d’hôte de %1$s diffère de celle enregistrée auparavant. Quelqu’un intercepte peut-être la connexion, ou l’hôte a été réinstallé.</string>
+    <string name="host_key_trust">Faire confiance</string>
+    <string name="host_key_trust_new">Faire confiance à la nouvelle clé</string>
+
+    <!-- Connections screen (ui/connections/ConnectionsScreen.kt) -->
+    <string name="connections_title">Gestionnaire de machines virtuelles</string>
+    <string name="connections_theme">Thème</string>
+    <string name="theme_system">Système</string>
+    <string name="theme_light">Clair</string>
+    <string name="theme_dark">Sombre</string>
+    <string name="connections_add">Ajouter une connexion</string>
+    <string name="connections_empty_title">Aucune connexion pour l’instant</string>
+    <string name="connections_empty_message">Ajoutez un hôte libvirt joignable en SSH. Votre téléphone dialogue avec le virsh de l’hôte, comme les connexions qemu+ssh:// de virt-manager.</string>
+    <string name="connections_empty_action">Ajouter un hôte</string>
+    <string name="connections_address_via">%1$s via %2$s</string>
+    <string name="connections_missing_jump_host">hôte de rebond manquant</string>
+    <string name="connections_status_connected">Connecté</string>
+    <string name="connections_status_connecting">Connexion…</string>
+    <string name="connections_status_not_connected">Pas connecté</string>
+    <string name="connections_disconnect">Déconnecter</string>
+    <string name="connections_password_title">Connexion à %1$s</string>
+    <string name="connections_password_jump_host">Hôte de rebond %1$s : %2$s</string>
+    <string name="connections_delete_title">Supprimer la connexion ?</string>
+    <string name="connections_delete_message">« %1$s » et ses identifiants enregistrés seront supprimés de cet appareil. Rien n’est modifié sur l’hôte.</string>
+</resources>

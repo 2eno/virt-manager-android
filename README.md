@@ -58,7 +58,7 @@ argument is shell-quoted.
   (which can itself use one). The second SSH session runs inside a `direct-tcpip` channel of
   the first, so the jump host needs `AllowTcpForwarding` but neither libvirt nor netcat, and no
   local port is opened for it. Every hop has its own login, password prompt, host key and
-  keepalives; errors name the hop. Hosts without libvirt can be saved as "SSH only".
+  keepalives; errors name the hop. Hosts without libvirt can be saved as "SSH only". Both settings sit under **Advanced** in the connection form.
 - **Security** – trust-on-first-use host key verification with fingerprint confirmation and a
   loud warning if a key changes; stored passwords/keys are encrypted with an AES-GCM key held
   in the Android Keystore; backups of app data are disabled.

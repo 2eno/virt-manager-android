@@ -1,6 +1,5 @@
 package dev.virtmanager.android.ui.console
 
-import android.app.Activity
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -69,7 +68,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
+import androidx.activity.compose.LocalActivity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
@@ -80,6 +79,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.virtmanager.android.ui.app
 import dev.virtmanager.android.ui.components.PasswordDialog
@@ -112,13 +112,20 @@ fun VncScreen(connectionId: String, vmName: String, onBack: () -> Unit) {
     val imeVisible = WindowInsets.isImeVisible
 
     // Immersive mode while the console is open.
-    val activity = LocalContext.current as? Activity
+    val activity = LocalActivity.current
     DisposableEffect(activity) {
         val window = activity?.window
         val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         controller?.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
         controller?.hide(WindowInsetsCompat.Type.systemBars())
         onDispose { controller?.show(WindowInsetsCompat.Type.systemBars()) }
+    }
+
+    // Off screen, the display asks for no frames: each one is raw pixels, sent for nothing over
+    // mobile data. The connection stays open, so coming back needs no new login.
+    LifecycleStartEffect(vm) {
+        vm.resume()
+        onStopOrDispose { vm.pause() }
     }
 
     fun scale(): Float {

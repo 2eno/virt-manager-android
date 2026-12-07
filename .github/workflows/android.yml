@@ -16,6 +16,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Build, unit tests and lint
         run: ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug
+      # Unsigned release build: catches R8/shrinker and release-lint problems before a tag.
+      - name: Release build (R8) and release lint
+        run: ./gradlew --no-daemon assembleRelease lintRelease
       - uses: actions/upload-artifact@v4
         if: always()
         with:

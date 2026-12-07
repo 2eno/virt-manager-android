@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.DropdownMenuItem
@@ -43,7 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -100,7 +101,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
     var name by remember { mutableStateOf("") }
     var host by remember { mutableStateOf("") }
     var port by remember { mutableStateOf("22") }
-    var username by remember { mutableStateOf("root") }
+    var username by remember { mutableStateOf("") }
     var uri by remember { mutableStateOf("qemu:///system") }
     var auth by remember { mutableStateOf(AuthMethod.PASSWORD) }
     var password by remember { mutableStateOf("") }
@@ -115,7 +116,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
     var uriMenu by remember { mutableStateOf(false) }
     var sshOnly by remember { mutableStateOf(false) }
     var jumpHostId by remember { mutableStateOf<String?>(null) }
-    var jumpExpanded by remember { mutableStateOf(false) }
+    var advanced by remember { mutableStateOf(false) }
     var jumpMenu by remember { mutableStateOf(false) }
     val profiles by app.repository.connections.collectAsState(initial = emptyList())
 
@@ -126,7 +127,9 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
         name = p.name; host = p.host; port = p.port.toString(); username = p.username
         uri = p.libvirtUri; auth = p.authMethod; sudo = p.useSudo; compression = p.compression
         autoConnect = p.autoConnect
-        sshOnly = p.sshOnly; jumpHostId = p.jumpHostId; jumpExpanded = p.jumpHostId != null
+        sshOnly = p.sshOnly; jumpHostId = p.jumpHostId
+        // Open the advanced settings when one of them is in use, so nothing set stays hidden.
+        advanced = p.sshOnly || p.jumpHostId != null || p.useSudo
         withContext(Dispatchers.Default) {
             password = SecretCipher.decrypt(p.encryptedPassword).orEmpty()
             privateKey = SecretCipher.decrypt(p.encryptedPrivateKey).orEmpty()
@@ -189,8 +192,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text("Hypervisor", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-            SwitchRow("SSH only", "No libvirt on this host, e.g. a jump host for other connections", sshOnly) { sshOnly = it }
+            if (!sshOnly) Text("Hypervisor", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
             if (!sshOnly) ExposedDropdownMenuBox(expanded = uriMenu, onExpandedChange = { uriMenu = it }) {
                 OutlinedTextField(
                     value = uri,
@@ -199,7 +201,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                     supportingText = { Text(uriPresets.firstOrNull { it.first == uri }?.second ?: "Custom URI") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(uriMenu) },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryEditable),
+                    modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable),
                 )
                 ExposedDropdownMenu(expanded = uriMenu, onDismissRequest = { uriMenu = false }) {
                     uriPresets.forEach { (value, label) ->
@@ -301,52 +303,55 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                 )
             }
 
+            Text("Options", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+            SwitchRow("Connect automatically", "Open this connection when the app starts", autoConnect) { autoConnect = it }
+
+            // Settings few connections need, folded away to keep the form short.
             val selfId = original?.id.orEmpty()
             val lookup = { id: String -> profiles.firstOrNull { it.id == id } }
             val jump = jumpHostId?.let(lookup)
-            ListItem(
-                headlineContent = { Text("Connect via jump host") },
-                supportingContent = {
-                    Text(
-                        when {
-                            jumpHostId == null -> "Like ProxyJump: reach this host through another saved host"
-                            jump == null -> "The selected jump host no longer exists"
-                            else -> "Via ${jump.name} (${jump.username}@${jump.host})"
-                        },
-                    )
-                },
-                trailingContent = { Icon(if (jumpExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null) },
-                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
-                modifier = Modifier.fillMaxWidth().clickable { jumpExpanded = !jumpExpanded },
+            val inUse = listOfNotNull(
+                jumpHostId?.let { "via " + (jump?.name ?: "a missing jump host") },
+                "SSH only".takeIf { sshOnly },
+                "sudo".takeIf { sudo && !sshOnly },
+                "compression".takeIf { compression },
             )
-            androidx.compose.animation.AnimatedVisibility(jumpExpanded) {
-                val candidates = profiles.filter { JumpChain.canJumpVia(selfId, it, lookup) }
-                ExposedDropdownMenuBox(expanded = jumpMenu, onExpandedChange = { jumpMenu = it }) {
-                    OutlinedTextField(
-                        value = jump?.name ?: if (jumpHostId == null) "None (direct connection)" else "Missing",
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Jump host") },
-                        supportingText = { Text("Its own login and host key are used for the first hop; it needs AllowTcpForwarding") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(jumpMenu) },
-                        modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
-                    )
-                    ExposedDropdownMenu(expanded = jumpMenu, onDismissRequest = { jumpMenu = false }) {
-                        DropdownMenuItem(text = { Text("None (direct connection)") }, onClick = { jumpHostId = null; jumpMenu = false })
-                        candidates.forEach { p ->
-                            DropdownMenuItem(
-                                text = { Column { Text(p.name); Text(p.displayUri, style = MaterialTheme.typography.bodySmall) } },
-                                onClick = { jumpHostId = p.id; jumpMenu = false },
-                            )
+            ListItem(
+                headlineContent = { Text("Advanced") },
+                supportingContent = { Text(if (inUse.isEmpty()) "Jump host, SSH only, sudo, compression" else inUse.joinToString(" · ").replaceFirstChar(Char::uppercase)) },
+                trailingContent = { Icon(if (advanced) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null) },
+                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surface),
+                modifier = Modifier.fillMaxWidth().clickable { advanced = !advanced },
+            )
+            androidx.compose.animation.AnimatedVisibility(advanced) {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    // Like ProxyJump: reach this host through another saved host.
+                    val candidates = profiles.filter { JumpChain.canJumpVia(selfId, it, lookup) }
+                    ExposedDropdownMenuBox(expanded = jumpMenu, onExpandedChange = { jumpMenu = it }) {
+                        OutlinedTextField(
+                            value = jump?.name ?: if (jumpHostId == null) "None (direct connection)" else "Missing",
+                            onValueChange = {},
+                            readOnly = true,
+                            label = { Text("Jump host") },
+                            supportingText = { Text("Its own login and host key are used for the first hop; it needs AllowTcpForwarding") },
+                            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(jumpMenu) },
+                            modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
+                        )
+                        ExposedDropdownMenu(expanded = jumpMenu, onDismissRequest = { jumpMenu = false }) {
+                            DropdownMenuItem(text = { Text("None (direct connection)") }, onClick = { jumpHostId = null; jumpMenu = false })
+                            candidates.forEach { p ->
+                                DropdownMenuItem(
+                                    text = { Column { Text(p.name); Text(p.displayUri, style = MaterialTheme.typography.bodySmall) } },
+                                    onClick = { jumpHostId = p.id; jumpMenu = false },
+                                )
+                            }
                         }
                     }
+                    SwitchRow("SSH only", "No libvirt on this host, e.g. a jump host for other connections", sshOnly) { sshOnly = it }
+                    if (!sshOnly) SwitchRow("Use sudo", "Run virsh through \"sudo -n\" (needs passwordless sudo)", sudo) { sudo = it }
+                    SwitchRow("SSH compression", "Faster consoles on slow links, slightly more CPU", compression) { compression = it }
                 }
             }
-
-            Text("Options", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-            if (!sshOnly) SwitchRow("Use sudo", "Run virsh through \"sudo -n\" (needs passwordless sudo)", sudo) { sudo = it }
-            SwitchRow("SSH compression", "Faster consoles on slow links, slightly more CPU", compression) { compression = it }
-            SwitchRow("Connect automatically", "Open this connection when the app starts", autoConnect) { autoConnect = it }
             Spacer(Modifier.height(24.dp))
             Button(onClick = ::save, enabled = valid && loaded, modifier = Modifier.fillMaxWidth()) { Text("Save connection") }
             Spacer(Modifier.height(24.dp))
@@ -360,7 +365,9 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
             title = { Text("Public key") },
             text = {
                 Column {
-                    Text("Append this line to ~/.ssh/authorized_keys of $username on the host:")
+                    // The key may be generated before a user name is typed.
+                    val user = if (username.isBlank()) "" else " of $username"
+                    Text("Append this line to ~/.ssh/authorized_keys$user on the host:")
                     Spacer(Modifier.height(12.dp))
                     SelectionContainer { Text(pub, style = MonoStyle) }
                 }
