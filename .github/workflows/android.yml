@@ -1,5 +1,6 @@
 name: Android CI
 
+# Branches are built through their pull request; building their pushes too would run everything twice.
 on:
   push:
     branches: [main]
