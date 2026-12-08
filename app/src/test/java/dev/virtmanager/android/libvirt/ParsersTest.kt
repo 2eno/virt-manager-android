@@ -485,4 +485,9 @@ class ParsersTest {
         assertEquals("/", normalizePath("/"))
         assertEquals("pool/vol.qcow2", normalizePath("pool/vol.qcow2"))
     }
+
+    @Test fun hugeCpuFrequencyIsClampedNotTruncated() {
+        val node = Parsers.parseNodeInfo("CPU frequency:     99999999999 MHz\n")
+        assertEquals(Int.MAX_VALUE, node.cpuFrequencyMHz)
+    }
 }
