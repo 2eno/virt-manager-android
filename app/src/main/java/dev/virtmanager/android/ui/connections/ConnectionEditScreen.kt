@@ -1,8 +1,7 @@
 package dev.virtmanager.android.ui.connections
 
-import android.content.ClipData
-import android.content.ClipboardManager
-import android.content.Context
+import androidx.compose.ui.platform.LocalClipboard
+import dev.virtmanager.android.ui.components.textClip
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -95,6 +94,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
     val app = app()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    val clipboard = LocalClipboard.current
 
     var loaded by remember { mutableStateOf(connectionId == null) }
     var original by remember { mutableStateOf<ConnectionProfile?>(null) }
@@ -374,8 +374,8 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
             },
             confirmButton = {
                 Button(onClick = {
-                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    cm.setPrimaryClip(ClipData.newPlainText("ssh public key", pub))
+                    // A public key is not secret, so no sensitive flag.
+                    scope.launch { clipboard.setClipEntry(textClip("ssh public key", pub, sensitive = false)) }
                     publicKey = null
                 }) {
                     Icon(Icons.Outlined.ContentCopy, null); Spacer(Modifier.width(8.dp)); Text("Copy")
