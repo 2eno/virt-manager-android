@@ -101,4 +101,25 @@ class QemuAccessTest {
         assertTrue(aa.readable && aa.apparmor)
         assertTrue(aa.commands.any { it.contains("'/var/lib/libvirt/images/** rwk,'") && it.contains("abstractions/libvirt-qemu") })
     }
+
+    @Test fun hostileUserNameFallsBackToUid() {
+        val out = "U a; rm -rf /\nG 108\nP /iso/a.iso\nD 1000 1000 700 /iso\n"
+        val p = QemuAccess.parse(out, qemu, 108)!!
+        assertEquals(qemu.toString(), p.user)
+        assertEquals("setfacl -m u:64055:x /iso", p.command)
+        assertEquals("libvirt-qemu", QemuAccess.parse(out.replace("a; rm -rf /", "libvirt-qemu"), qemu, 108)!!.user)
+        for (bad in listOf("\$(id)", "`id`", "a b", "-x", "a\"b", "it's")) {
+            assertEquals(bad, qemu.toString(), QemuAccess.parse(out.replace("a; rm -rf /", bad), qemu, 108)!!.user)
+        }
+    }
+
+    @Test fun hostileValuesInCommandsAreQuoted() {
+        val q = "'\"'\"'" // how Shell.quote writes a single quote
+        val p = QemuAccess.Problem("a; rm -rf /", 1, mapOf("f" to listOf("/it's/dir")))
+        assertEquals("setfacl -m 'u:a; rm -rf /:x' '/it${q}s/dir'", p.command)
+        val root = QemuAccess.FileProblem("/x/it's.iso", "a; rm -rf /", apparmor = false, readable = false)
+        assertEquals(listOf("sudo chown 'a; rm -rf /:' '/x/it${q}s.iso'"), root.commands)
+        val aa = QemuAccess.FileProblem("/x/it's/f.iso", "u", apparmor = true, readable = true)
+        assertTrue(aa.commands.any { it == "echo '/x/it${q}s/** rwk,' | sudo tee -a /etc/apparmor.d/local/abstractions/libvirt-qemu" })
+    }
 }

@@ -8,12 +8,15 @@ package dev.virtmanager.android.libvirt
  * this does the same.
  */
 object QemuAccess {
+    /** User names as useradd allows them. The name comes from the host's getent output; anything else falls back to the numeric uid. */
+    private val validUser = Regex("^[A-Za-z_][A-Za-z0-9_.-]{0,31}\\$?$")
+
     /** Folders QEMU's user can't pass through, per image file. */
     data class Problem(val user: String, val uid: Int, val blocked: Map<String, List<String>>) {
         val dirs: List<String> get() = blocked.values.flatten().distinct()
 
         /** The command that fixes it, for the user to run themselves if the app can't. */
-        val command: String get() = "setfacl -m u:$user:x " + dirs.joinToString(" ") { Shell.quote(it) }
+        val command: String get() = "setfacl -m ${Shell.quote("u:$user:x")} " + dirs.joinToString(" ") { Shell.quote(it) }
     }
 
     /** One folder above an image: owner, group, permission bits and its ACL lines (getfacl). */
@@ -58,7 +61,7 @@ object QemuAccess {
         val dirLine = Regex("^D (\\d+) (\\d+) ([0-7]+) (.+)$")
         for (line in out.lines()) {
             when {
-                line.startsWith("U ") -> line.removePrefix("U ").trim().takeIf { it.isNotEmpty() }?.let { user = it }
+                line.startsWith("U ") -> line.removePrefix("U ").trim().takeIf { validUser.matches(it) }?.let { user = it }
                 line.startsWith("G ") -> line.removePrefix("G ").trim().split(Regex("\\s+")).mapNotNullTo(gids) { it.toIntOrNull() }
                 line.startsWith("P ") -> current = dirsByPath.getOrPut(line.removePrefix("P ")) { mutableListOf() }
                 line.startsWith("D ") -> {
@@ -108,7 +111,7 @@ object QemuAccess {
     data class FileProblem(val path: String, val user: String, val apparmor: Boolean, val readable: Boolean) {
         val commands: List<String>
             get() = if (!readable) {
-                listOf("sudo chown $user: ${Shell.quote(path)}")
+                listOf("sudo chown ${Shell.quote("$user:")} ${Shell.quote(path)}")
             } else {
                 // libvirt's AppArmor profile for the VM misses the image (common with snapshot
                 // chains); let QEMU use everything in the image folder, then retry.
@@ -117,7 +120,7 @@ object QemuAccess {
                     "sudo journalctl -k -b | grep 'apparmor=\"DENIED\"' | tail -5",
                     // Debian doesn't ship the local/abstractions folder until something is in it.
                     "sudo mkdir -p /etc/apparmor.d/local/abstractions",
-                    "echo '$dir/** rwk,' | sudo tee -a /etc/apparmor.d/local/abstractions/libvirt-qemu",
+                    "echo ${Shell.quote("$dir/** rwk,")} | sudo tee -a /etc/apparmor.d/local/abstractions/libvirt-qemu",
                 )
             }
     }
