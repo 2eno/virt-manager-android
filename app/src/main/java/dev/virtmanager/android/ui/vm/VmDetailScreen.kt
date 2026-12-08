@@ -5,7 +5,6 @@ import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.runtime.rememberCoroutineScope
 import dev.virtmanager.android.ui.components.textClip
 import kotlinx.coroutines.launch
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.foundation.text.selection.SelectionContainer
 import dev.virtmanager.android.ui.theme.MonoStyle
 import dev.virtmanager.android.libvirt.QemuAccess
