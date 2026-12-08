@@ -13,11 +13,19 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
+
+# One release run per tag; never cancel a running release half-way.
+concurrency:
+  group: release-${{ inputs.version || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
   release:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write
     env:
       TAG: ${{ inputs.version || github.ref_name }}
     steps:
@@ -27,6 +35,8 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
+      - name: Release lint
+        run: ./gradlew --no-daemon lintRelease
       - name: Decode keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE }}
