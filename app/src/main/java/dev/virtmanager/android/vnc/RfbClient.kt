@@ -19,7 +19,7 @@ import kotlin.concurrent.thread
 
 /**
  * A small RFB (VNC) 3.3/3.7/3.8 client. Supports None and VNC authentication and the Raw,
- * CopyRect and DesktopSize encodings, which is everything QEMU needs. The connection is expected
+ * CopyRect, Hextile, ZRLE and DesktopSize encodings, which is everything QEMU needs. The connection is expected
  * to run over an SSH channel ([Transport]); a plain socket is used in tests.
  */
 class RfbClient(
@@ -100,6 +100,7 @@ class RfbClient(
             error = t
         } finally {
             running = false
+            zrleInflater.end()
             writer.shutdown()
             runCatching { transport?.close() }
             listener.onDisconnected(if (closedByUser) null else error)
@@ -200,7 +201,7 @@ class RfbClient(
         resize(w, h)
 
         setPixelFormat()
-        setEncodings(intArrayOf(ENC_COPY_RECT, ENC_RAW, ENC_DESKTOP_SIZE))
+        setEncodings(intArrayOf(ENC_ZRLE, ENC_HEXTILE, ENC_COPY_RECT, ENC_RAW, ENC_DESKTOP_SIZE))
         listener.onConnected(w, h, name)
     }
 
@@ -303,6 +304,8 @@ class RfbClient(
                     val sy = input.readUnsignedShort()
                     copyRect(sx, sy, x, y, w, h)
                 }
+                ENC_HEXTILE -> readHextile(x, y, w, h)
+                ENC_ZRLE -> readZrle(x, y, w, h)
                 ENC_DESKTOP_SIZE -> {
                     resize(w, h)
                     listener.onResize(w, h)
@@ -333,6 +336,189 @@ class RfbClient(
                     }
                 }
             }
+        }
+    }
+
+    // --- Hextile and ZRLE ------------------------------------------------------------------
+
+    private fun checkRect(x: Int, y: Int, w: Int, h: Int, what: String) {
+        if (w.toLong() * h > MAX_PIXELS || x + w > width || y + h > height) {
+            throw IOException("The VNC server sent a $what rectangle outside the display")
+        }
+    }
+
+    /** Reads a 4-byte pixel (B, G, R, unused) as opaque ARGB. */
+    private fun readPixel(src: DataInputStream): Int {
+        val b = src.readUnsignedByte()
+        val g = src.readUnsignedByte()
+        val r = src.readUnsignedByte()
+        src.readUnsignedByte()
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    /** Reads a 3-byte compressed pixel (B, G, R), as ZRLE sends 24-bit depth in 32 bpp. */
+    private fun readCPixel(src: DataInputStream): Int {
+        val b = src.readUnsignedByte()
+        val g = src.readUnsignedByte()
+        val r = src.readUnsignedByte()
+        return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+    }
+
+    private fun fill(x: Int, y: Int, w: Int, h: Int, color: Int) = synchronized(this) {
+        val fb = framebuffer
+        for (row in y until y + h) java.util.Arrays.fill(fb, row * width + x, row * width + x + w, color)
+    }
+
+    private fun readHextile(x: Int, y: Int, w: Int, h: Int) {
+        checkRect(x, y, w, h, "Hextile")
+        var bg = 0xFF000000.toInt()
+        var fg = 0xFF000000.toInt()
+        for (ty in y until y + h step 16) {
+            val th = minOf(16, y + h - ty)
+            for (tx in x until x + w step 16) {
+                val tw = minOf(16, x + w - tx)
+                val sub = input.readUnsignedByte()
+                if (sub and 1 != 0) { // Raw
+                    val tile = IntArray(tw * th) { readPixel(input) }
+                    synchronized(this) {
+                        for (row in 0 until th) System.arraycopy(tile, row * tw, framebuffer, (ty + row) * width + tx, tw)
+                    }
+                    continue
+                }
+                if (sub and 2 != 0) bg = readPixel(input)
+                if (sub and 4 != 0) fg = readPixel(input)
+                fill(tx, ty, tw, th, bg)
+                if (sub and 8 != 0) {
+                    val coloured = sub and 16 != 0
+                    repeat(input.readUnsignedByte()) {
+                        val color = if (coloured) readPixel(input) else fg
+                        val xy = input.readUnsignedByte()
+                        val wh = input.readUnsignedByte()
+                        val sx = xy shr 4
+                        val sy = xy and 15
+                        val sw = (wh shr 4) + 1
+                        val sh = (wh and 15) + 1
+                        if (sx + sw > tw || sy + sh > th) throw IOException("The VNC server sent a Hextile subrectangle outside its tile")
+                        fill(tx + sx, ty + sy, sw, sh, color)
+                    }
+                }
+            }
+        }
+    }
+
+    /** One persistent zlib stream per connection (RFC 6143, section 7.7.6). */
+    private val zrleInflater = java.util.zip.Inflater()
+    private var zrleBuffer = ByteArray(0)
+
+    /** Inflated bytes of the current rectangle, produced only as the decoder asks for them. */
+    private inner class ZrleStream : InputStream() {
+        private val buf = ByteArray(16 * 1024)
+        private var pos = 0
+        private var limit = 0
+
+        private fun fillBuf(): Boolean {
+            if (pos < limit) return true
+            val n = try {
+                zrleInflater.inflate(buf)
+            } catch (e: java.util.zip.DataFormatException) {
+                throw IOException("The VNC server sent corrupt ZRLE data")
+            }
+            if (n == 0) {
+                if (zrleInflater.needsDictionary()) throw IOException("The VNC server sent corrupt ZRLE data")
+                return false
+            }
+            pos = 0
+            limit = n
+            return true
+        }
+
+        override fun read(): Int {
+            if (!fillBuf()) throw IOException("The VNC server sent truncated ZRLE data")
+            return buf[pos++].toInt() and 0xFF
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len == 0) return 0
+            if (!fillBuf()) throw IOException("The VNC server sent truncated ZRLE data")
+            val n = minOf(len, limit - pos)
+            System.arraycopy(buf, pos, b, off, n)
+            pos += n
+            return n
+        }
+
+        /** True if bytes are left after the rectangle was decoded. */
+        fun hasLeftover(): Boolean = pos < limit || (zrleInflater.inflate(buf).also { pos = 0; limit = it } > 0)
+    }
+
+    private fun readZrle(x: Int, y: Int, w: Int, h: Int) {
+        val len = input.readInt()
+        if (len < 0 || len > MAX_ZRLE_COMPRESSED) throw IOException("The VNC server sent an oversized ZRLE rectangle ($len bytes)")
+        checkRect(x, y, w, h, "ZRLE")
+        if (zrleBuffer.size < len) zrleBuffer = ByteArray(len)
+        input.readFully(zrleBuffer, 0, len)
+        zrleInflater.setInput(zrleBuffer, 0, len)
+        val stream = ZrleStream()
+        val src = DataInputStream(stream)
+        for (ty in y until y + h step 64) {
+            val th = minOf(64, y + h - ty)
+            for (tx in x until x + w step 64) {
+                decodeZrleTile(src, tx, ty, minOf(64, x + w - tx), th)
+            }
+        }
+        if (stream.hasLeftover()) throw IOException("The VNC server sent trailing ZRLE data")
+    }
+
+    private fun decodeZrleTile(src: DataInputStream, tx: Int, ty: Int, tw: Int, th: Int) {
+        val sub = src.readUnsignedByte()
+        val rle = sub and 128 != 0
+        val paletteSize = sub and 127
+        val count = tw * th
+        val pixels = IntArray(count)
+        when {
+            !rle && paletteSize == 0 -> for (i in 0 until count) pixels[i] = readCPixel(src)
+            !rle && paletteSize == 1 -> java.util.Arrays.fill(pixels, readCPixel(src))
+            !rle && paletteSize <= 16 -> {
+                val palette = IntArray(paletteSize) { readCPixel(src) }
+                val bits = when { paletteSize == 2 -> 1; paletteSize <= 4 -> 2; else -> 4 }
+                for (row in 0 until th) {
+                    var cur = 0
+                    var left = 0
+                    for (col in 0 until tw) {
+                        if (left == 0) { cur = src.readUnsignedByte(); left = 8 }
+                        left -= bits
+                        val idx = (cur shr left) and ((1 shl bits) - 1)
+                        if (idx >= paletteSize) throw IOException("The VNC server sent a bad ZRLE palette index")
+                        pixels[row * tw + col] = palette[idx]
+                    }
+                }
+            }
+            rle && paletteSize != 1 -> {
+                val palette = IntArray(paletteSize) { readCPixel(src) }
+                var i = 0
+                while (i < count) {
+                    val color = if (paletteSize == 0) readCPixel(src) else {
+                        val idx = src.readUnsignedByte()
+                        val run = idx and 128 != 0
+                        val p = idx and 127
+                        if (p >= paletteSize) throw IOException("The VNC server sent a bad ZRLE palette index")
+                        if (!run) { pixels[i++] = palette[p]; continue }
+                        palette[p]
+                    }
+                    var run = 1
+                    while (true) {
+                        val b = src.readUnsignedByte()
+                        run += b
+                        if (b != 255) break
+                    }
+                    if (run > count - i) throw IOException("The VNC server sent a ZRLE run past the end of its tile")
+                    java.util.Arrays.fill(pixels, i, i + run, color)
+                    i += run
+                }
+            }
+            else -> throw IOException("The VNC server sent a bad ZRLE tile type $sub")
+        }
+        synchronized(this) {
+            for (row in 0 until th) System.arraycopy(pixels, row * tw, framebuffer, (ty + row) * width + tx, tw)
         }
     }
 
@@ -442,6 +628,10 @@ class RfbClient(
         const val MAX_CLIPBOARD = 1024 * 1024
         const val ENC_RAW = 0
         const val ENC_COPY_RECT = 1
+        const val ENC_HEXTILE = 5
+        const val ENC_ZRLE = 16
+        /** Cap on the compressed length of one ZRLE rectangle (the length is server-controlled). */
+        const val MAX_ZRLE_COMPRESSED = 16 * 1024 * 1024
         const val ENC_DESKTOP_SIZE = -223
 
         const val BUTTON_LEFT = 1
