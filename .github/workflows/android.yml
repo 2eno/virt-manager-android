@@ -29,6 +29,9 @@ jobs:
       # Unsigned release build: catches R8/shrinker and release-lint problems before a tag.
       - name: Release build (R8) and release lint
         run: ./gradlew --no-daemon assembleRelease lintRelease
+      # Fails if a keep rule for the @Serializable models or the JSch/Bouncy Castle classes is lost.
+      - name: Verify R8 keep rules (mapping.txt)
+        run: scripts/check-r8-mapping.sh
       - uses: actions/upload-artifact@v7
         if: always()
         with:
