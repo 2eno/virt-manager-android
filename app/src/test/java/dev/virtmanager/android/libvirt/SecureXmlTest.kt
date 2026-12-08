@@ -57,4 +57,39 @@ class SecureXmlTest {
         val doc = SecureXml.parse("<domain><name>vm</name></domain>")
         assertNotNull(doc.documentElement)
     }
+
+    @Test
+    fun rejectsLowercaseDoctype() {
+        assertThrows(Exception::class.java) { SecureXml.parse("<!doctype d><d/>") }
+    }
+
+    @Test
+    fun rejectsDoctypeAfterCommentOrWhitespace() {
+        assertThrows(Exception::class.java) { SecureXml.parse("<!-- c -->\n  <!DOCTYPE d><d/>") }
+        assertThrows(Exception::class.java) { SecureXml.parse("  \n<!DOCTYPE d><d/>") }
+    }
+
+    @Test
+    fun rejectsEntityDeclarationOnItsOwn() {
+        assertThrows(Exception::class.java) { SecureXml.parse("<d><!ENTITY x \"y\"></d>") }
+    }
+
+    @Test
+    fun unsupportedFactoryFeaturesDoNotBreakPlainXml() {
+        val strict = object : javax.xml.parsers.DocumentBuilderFactory() {
+            private val real = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+            override fun newDocumentBuilder() = real.newDocumentBuilder()
+            override fun setAttribute(name: String?, value: Any?) = real.setAttribute(name, value)
+            override fun getAttribute(name: String?): Any? = real.getAttribute(name)
+            override fun setFeature(name: String?, value: Boolean) =
+                throw javax.xml.parsers.ParserConfigurationException("unsupported: $name")
+            override fun getFeature(name: String?): Boolean = real.getFeature(name)
+            override fun setXIncludeAware(state: Boolean) = throw UnsupportedOperationException()
+        }
+        val doc = SecureXml.parse("<domain><name>vm</name></domain>", SecureXml.harden(strict))
+        assertNotNull(doc.documentElement)
+        assertThrows(Exception::class.java) {
+            SecureXml.parse("<!DOCTYPE d><d/>", SecureXml.harden(strict))
+        }
+    }
 }
