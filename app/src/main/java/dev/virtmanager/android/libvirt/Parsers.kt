@@ -111,7 +111,7 @@ object Parsers {
         return NodeInfo(
             cpuModel = kv["cpu model"],
             cpus = kv["cpu(s)"]?.toIntOrNull(),
-            cpuFrequencyMHz = leadingLong(kv["cpu frequency"])?.toInt(),
+            cpuFrequencyMHz = leadingLong(kv["cpu frequency"])?.coerceIn(0L, Int.MAX_VALUE.toLong())?.toInt(),
             sockets = kv["cpu socket(s)"]?.toIntOrNull(),
             coresPerSocket = kv["core(s) per socket"]?.toIntOrNull(),
             threadsPerCore = kv["thread(s) per core"]?.toIntOrNull(),

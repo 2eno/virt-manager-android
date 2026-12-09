@@ -164,7 +164,7 @@ class ConnectionManager(private val repository: ConnectionRepository) {
                 val target = "${t.hop.target.host}" + if (t.hop.target.port != 22) ":${t.hop.target.port}" else ""
                 return "${if (t.isJump) "Jump host" else "Host"} ${t.hop.name} ($target): ${friendly(t.cause ?: t)}"
             }
-            generateSequence(t) { it.cause }.filterIsInstance<TunnelOpenException>().firstOrNull()?.let { return it.message!! }
+            generateSequence(t) { it.cause }.filterIsInstance<TunnelOpenException>().firstOrNull()?.let { return it.message ?: "Jump host tunnel failed" }
             val msg = t.message ?: t.javaClass.simpleName
             return when {
                 isAuthFailure(msg) -> "Authentication failed"
