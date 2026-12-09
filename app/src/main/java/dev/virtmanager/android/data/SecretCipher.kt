@@ -16,7 +16,10 @@ object SecretCipher {
 
     private fun key(): SecretKey {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.let { return it.secretKey }
+        // An invalidated key (device reset, backup restore) can throw on access: replace it.
+        val existing = runCatching { ks.getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry }.getOrNull()
+        if (existing != null) return existing.secretKey
+        runCatching { ks.deleteEntry(ALIAS) }
         val gen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
         gen.init(
             KeyGenParameterSpec.Builder(ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -28,12 +31,14 @@ object SecretCipher {
         return gen.generateKey()
     }
 
+    /** Null for empty input or when the keystore fails; the secret is then not saved and asked for again. */
     fun encrypt(plain: String?): String? {
         if (plain.isNullOrEmpty()) return null
-        val cipher = Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, key()) }
-        val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
-        val out = cipher.iv + ct
-        return Base64.encodeToString(out, Base64.NO_WRAP)
+        return runCatching {
+            val cipher = Cipher.getInstance(TRANSFORMATION).apply { init(Cipher.ENCRYPT_MODE, key()) }
+            val ct = cipher.doFinal(plain.toByteArray(Charsets.UTF_8))
+            Base64.encodeToString(cipher.iv + ct, Base64.NO_WRAP)
+        }.getOrNull()
     }
 
     fun decrypt(encoded: String?): String? {
