@@ -34,7 +34,7 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@v6
       - name: Release lint
         run: ./gradlew --no-daemon lintRelease
       - name: Decode keystore
