@@ -1,12 +1,10 @@
 package dev.virtmanager.android.libvirt.config
 
+import dev.virtmanager.android.libvirt.SecureXml
 import org.w3c.dom.Document
 import org.w3c.dom.Element
 import org.w3c.dom.Node
-import org.xml.sax.InputSource
-import java.io.StringReader
 import java.io.StringWriter
-import javax.xml.parsers.DocumentBuilderFactory
 import javax.xml.transform.OutputKeys
 import javax.xml.transform.TransformerFactory
 import javax.xml.transform.dom.DOMSource
@@ -15,12 +13,7 @@ import javax.xml.transform.stream.StreamResult
 /** Small DOM helpers for editing libvirt XML (namespace-unaware, like libvirt's own output). */
 object Dom {
     fun parse(xml: String): Document {
-        val factory = DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = false
-            isExpandEntityReferences = false
-            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-        }
-        return factory.newDocumentBuilder().parse(InputSource(StringReader(xml)))
+        return SecureXml.parse(xml)
     }
 
     fun serialize(node: Node): String {

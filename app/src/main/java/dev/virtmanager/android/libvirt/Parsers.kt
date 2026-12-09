@@ -2,9 +2,6 @@ package dev.virtmanager.android.libvirt
 
 import org.w3c.dom.Element
 import org.w3c.dom.Node
-import java.io.StringReader
-import javax.xml.parsers.DocumentBuilderFactory
-import org.xml.sax.InputSource
 
 /**
  * Parsers for the text and XML that `virsh` prints. Everything here is pure Kotlin/JDK so it can
@@ -316,12 +313,7 @@ object Parsers {
     // ---------------------------------------------------------------------------------------
 
     private fun parseXml(xml: String): Element {
-        val factory = DocumentBuilderFactory.newInstance().apply {
-            isNamespaceAware = false
-            isExpandEntityReferences = false
-            runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
-        }
-        return factory.newDocumentBuilder().parse(InputSource(StringReader(xml))).documentElement
+        return SecureXml.parse(xml).documentElement
     }
 
     private fun Element.children(tag: String): List<Element> {
