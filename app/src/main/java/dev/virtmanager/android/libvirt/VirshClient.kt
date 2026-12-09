@@ -6,6 +6,7 @@ import dev.virtmanager.android.libvirt.config.HostDevice
 import dev.virtmanager.android.libvirt.config.HostInventory
 import dev.virtmanager.android.libvirt.config.OsVariant
 import dev.virtmanager.android.libvirt.config.SnapshotRepair
+import dev.virtmanager.android.util.AppLog
 
 /**
  * A thin, typed wrapper around the `virsh` CLI executed on the remote host. This is the Android
@@ -17,6 +18,10 @@ class VirshClient(
     private val uri: String,
     private val useSudo: Boolean = false,
 ) {
+    private companion object {
+        const val TAG = "Virsh"
+    }
+
     /** @param quiet passes `-q`, which also drops table headers; table parsing needs them. */
     private fun virshCommand(args: List<String>, quiet: Boolean = true): String {
         val base = mutableListOf<String>()
@@ -30,13 +35,22 @@ class VirshClient(
 
     suspend fun virsh(vararg args: String, stdin: String? = null): String {
         val r = runner.run(virshCommand(args.toList()), stdin)
+        logResult(args.firstOrNull(), r)
         if (!r.ok) throw VirshException(cleanError(r.stderr.ifBlank { r.stdout }))
         return r.stdout
+    }
+
+    /** Logs the virsh subcommand and exit code; never the arguments (may hold secrets) nor the full output. */
+    private fun logResult(subcommand: String?, r: ExecResult) {
+        val name = subcommand ?: "?"
+        if (r.ok) AppLog.d(TAG, "virsh $name ok")
+        else AppLog.w(TAG, "virsh $name failed with exit code ${r.exitCode}: ${AppLog.firstLine(cleanError(r.stderr.ifBlank { r.stdout }))}")
     }
 
     /** Variant that keeps table headers (needed by the table parser). */
     private suspend fun virshTable(vararg args: String): String {
         val r = runner.run(virshCommand(args.toList(), quiet = false), null)
+        logResult(args.firstOrNull(), r)
         if (!r.ok) throw VirshException(cleanError(r.stderr.ifBlank { r.stdout }))
         return r.stdout
     }

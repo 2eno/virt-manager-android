@@ -8,6 +8,7 @@ import dev.virtmanager.android.ssh.SshHopException
 import dev.virtmanager.android.ssh.SshSession
 import dev.virtmanager.android.ssh.SshTarget
 import dev.virtmanager.android.ssh.TunnelOpenException
+import dev.virtmanager.android.util.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -111,6 +112,7 @@ class ConnectionManager(private val repository: ConnectionRepository) {
      */
     private suspend fun open(id: String, passwordOf: (String) -> String?): LiveConnection {
         val profile = repository.get(id) ?: error("Unknown connection")
+        AppLog.i(TAG, "opening connection \"${profile.name}\" (${profile.host}:${profile.port}, ${profile.authMethod})")
         val all = repository.connections.first()
         val chain = JumpChain.resolve(profile) { jumpId -> all.firstOrNull { it.id == jumpId } }
         val caller = currentCoroutineContext()[Job]
@@ -133,11 +135,15 @@ class ConnectionManager(private val repository: ConnectionRepository) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
+                    AppLog.w(TAG, "virsh check on \"${profile.name}\" failed", t)
                     throw IllegalStateException("Connected via SSH but virsh failed: ${t.message}")
                 }
             }
+            AppLog.i(TAG, "connection \"${profile.name}\" is ready")
             return conn
         } catch (t: Throwable) {
+            if (t is CancellationException) AppLog.d(TAG, "opening \"${profile.name}\" cancelled")
+            else AppLog.w(TAG, "opening \"${profile.name}\" failed", t)
             // Closing writes to the network: not on the caller's (main) thread, even once cancelled.
             withContext(NonCancellable + Dispatchers.IO) { ssh.close() }
             throw t
@@ -154,11 +160,16 @@ class ConnectionManager(private val repository: ConnectionRepository) {
         compression = p.compression,
     )
 
-    fun disconnect(id: String) = pool.disconnect(id)
+    fun disconnect(id: String) {
+        AppLog.d(TAG, "disconnecting $id")
+        pool.disconnect(id)
+    }
 
     fun disconnectAll() = pool.disconnectAll()
 
     companion object {
+        private const val TAG = "Connection"
+
         fun friendly(t: Throwable): String {
             if (t is SshHopException) {
                 val target = "${t.hop.target.host}" + if (t.hop.target.port != 22) ":${t.hop.target.port}" else ""
@@ -328,6 +339,7 @@ internal class HostKeyPrompts {
         caller: Job? = null,
     ): Boolean = turn.withLock {
         val answer = CompletableDeferred<Boolean>()
+        AppLog.i("Connection", "asking the user about the host key of $host:$port${hop?.let { " ($it)" }.orEmpty()}, changed=$changed")
         // A child job is cancelled as soon as the caller is. The caller itself completes only
         // after this thread returns, so waiting for its completion would wait for the user.
         val watch = caller?.let { Job(it) }
@@ -339,6 +351,7 @@ internal class HostKeyPrompts {
             // A question nobody answers must not hold the turn of every later one forever:
             // after a while it counts as "don't trust".
             runBlocking { withTimeoutOrNull(HOST_KEY_PROMPT_TIMEOUT_MS) { answer.await() } ?: false }
+                .also { AppLog.i("Connection", "host key of $host:$port ${if (it) "trusted" else "not trusted"}") }
         } finally {
             // Detach from the caller, which would otherwise wait for this child forever.
             watch?.complete()
