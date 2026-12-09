@@ -21,6 +21,7 @@
     <!-- Connections screen (ui/connections/ConnectionsScreen.kt) -->
     <string name="connections_title">Gestionnaire de machines virtuelles</string>
     <string name="connections_theme">Thème</string>
+    <string name="connections_block_screenshots">Bloquer les captures d’écran</string>
     <string name="theme_system">Système</string>
     <string name="theme_light">Clair</string>
     <string name="theme_dark">Sombre</string>

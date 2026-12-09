@@ -21,6 +21,7 @@
     <!-- Connections screen (ui/connections/ConnectionsScreen.kt) -->
     <string name="connections_title">Virtuelle Maschinenverwaltung</string>
     <string name="connections_theme">Design</string>
+    <string name="connections_block_screenshots">Screenshots blockieren</string>
     <string name="theme_system">System</string>
     <string name="theme_light">Hell</string>
     <string name="theme_dark">Dunkel</string>
