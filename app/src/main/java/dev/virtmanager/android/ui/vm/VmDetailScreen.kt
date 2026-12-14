@@ -1,8 +1,10 @@
 package dev.virtmanager.android.ui.vm
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.runtime.rememberCoroutineScope
+import dev.virtmanager.android.ui.components.textClip
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.text.selection.SelectionContainer
 import dev.virtmanager.android.ui.theme.MonoStyle
 import dev.virtmanager.android.libvirt.QemuAccess
@@ -371,7 +373,8 @@ private fun AccessProblemDialog(p: QemuAccess.Problem, onFix: () -> Unit, onDism
 /** QEMU was refused an image file; the fix needs root on the host, so the commands are shown. */
 @Composable
 private fun FileProblemDialog(p: QemuAccess.FileProblem, onDismiss: () -> Unit) {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
     val commands = p.commands.joinToString("\n")
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -399,7 +402,10 @@ private fun FileProblemDialog(p: QemuAccess.FileProblem, onDismiss: () -> Unit) 
         },
         confirmButton = {
             if (p.readable && !p.apparmor) TextButton(onClick = onDismiss) { Text("OK") }
-            else TextButton(onClick = { clipboard.setText(AnnotatedString(commands)); onDismiss() }) { Text("Copy commands") }
+            else TextButton(onClick = {
+                scope.launch { clipboard.setClipEntry(textClip("commands", commands, sensitive = false)) }
+                onDismiss()
+            }) { Text("Copy commands") }
         },
         dismissButton = { if (!p.readable || p.apparmor) TextButton(onClick = onDismiss) { Text("Close") } },
     )
