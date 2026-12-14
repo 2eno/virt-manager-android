@@ -7,6 +7,9 @@
     <string name="action_edit">Modifier</string>
     <string name="action_more">Plus d’options</string>
     <string name="action_dismiss">Fermer</string>
+    <string name="action_back">Retour</string>
+    <string name="action_refresh">Recharger</string>
+    <string name="action_disconnect">Déconnecter</string>
 
     <!-- Shared dialogs (ui/components/Dialogs.kt) -->
     <string name="password_label">Mot de passe</string>
@@ -33,9 +36,57 @@
     <string name="connections_status_connected">Connecté</string>
     <string name="connections_status_connecting">Connexion…</string>
     <string name="connections_status_not_connected">Pas connecté</string>
-    <string name="connections_disconnect">Déconnecter</string>
     <string name="connections_password_title">Connexion à %1$s</string>
     <string name="connections_password_jump_host">Hôte de rebond %1$s : %2$s</string>
     <string name="connections_delete_title">Supprimer la connexion ?</string>
     <string name="connections_delete_message">« %1$s » et ses identifiants enregistrés seront supprimés de cet appareil. Rien n’est modifié sur l’hôte.</string>
+
+    <!-- Host screen (ui/host/HostScreen.kt) -->
+    <string name="host_tab_machines">Machines</string>
+    <string name="host_tab_overview">Hôte</string>
+    <string name="host_tab_networks">Réseaux</string>
+    <string name="host_tab_storage">Stockage</string>
+    <string name="host_new_vm">Nouvelle VM</string>
+
+    <!-- Host tab (ui/host/OverviewTab.kt) -->
+    <string name="overview_host_cpu">CPU de l’hôte</string>
+    <!-- French uses "many" for whole millions only, so it repeats "other" here. -->
+    <plurals name="overview_logical_cpus">
+        <item quantity="one">%1$d CPU logique</item>
+        <item quantity="many">%1$d CPU logiques</item>
+        <item quantity="other">%1$d CPU logiques</item>
+    </plurals>
+    <string name="overview_host_memory">Mémoire de l’hôte</string>
+    <string name="overview_memory_total">sur %1$s</string>
+    <string name="overview_guests">Invités</string>
+    <string name="overview_running">En cours de fonctionnement</string>
+    <string name="overview_running_count">%1$d sur %2$d</string>
+    <string name="overview_memory_allocated">Mémoire allouée</string>
+    <string name="overview_vcpus_in_use">vCPU utilisés</string>
+    <string name="overview_memory_committed">Mémoire engagée</string>
+    <string name="overview_host">Hôte</string>
+    <string name="overview_hostname">Nom d’hôte</string>
+    <string name="overview_hypervisor">Hyperviseur</string>
+    <string name="overview_connection">Connexion</string>
+    <string name="overview_architecture">Architecture</string>
+    <string name="overview_cpus">CPU</string>
+    <string name="overview_topology">Topologie</string>
+    <plurals name="overview_sockets">
+        <item quantity="one">%1$d socket</item>
+        <item quantity="many">%1$d sockets</item>
+        <item quantity="other">%1$d sockets</item>
+    </plurals>
+    <plurals name="overview_cores">
+        <item quantity="one">%1$d cœur</item>
+        <item quantity="many">%1$d cœurs</item>
+        <item quantity="other">%1$d cœurs</item>
+    </plurals>
+    <plurals name="overview_threads">
+        <item quantity="one">%1$d thread</item>
+        <item quantity="many">%1$d threads</item>
+        <item quantity="other">%1$d threads</item>
+    </plurals>
+    <string name="overview_frequency">Fréquence</string>
+    <string name="overview_numa_cells">Cellules NUMA</string>
+    <string name="overview_memory">Mémoire</string>
 </resources>
