@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import dev.virtmanager.android.VirtManagerApp
 import dev.virtmanager.android.data.ConnectionManager
 import dev.virtmanager.android.data.ConnectionProfile
+import dev.virtmanager.android.data.BLOCK_SCREENSHOTS_DEFAULT
 import dev.virtmanager.android.data.ThemeMode
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +19,8 @@ class ConnectionsViewModel(private val app: VirtManagerApp) : ViewModel() {
     val profiles: StateFlow<List<ConnectionProfile>?> =
         app.repository.connections.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val status = app.connections.status
+    val blockScreenshots = app.repository.blockScreenshots
+        .stateIn(viewModelScope, SharingStarted.Eagerly, BLOCK_SCREENSHOTS_DEFAULT)
     val themeMode = app.repository.themeMode.stateIn(viewModelScope, SharingStarted.Eagerly, ThemeMode.SYSTEM)
 
     /** A connection waiting for the user to type the password of [hop] (it or one of its jump hosts). */
@@ -82,6 +85,10 @@ class ConnectionsViewModel(private val app: VirtManagerApp) : ViewModel() {
                 app.repository.forgetHostKeys(profile.host, profile.port)
             }
         }
+    }
+
+    fun setBlockScreenshots(block: Boolean) {
+        viewModelScope.launch { app.repository.setBlockScreenshots(block) }
     }
 
     fun setTheme(mode: ThemeMode) {

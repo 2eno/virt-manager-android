@@ -62,6 +62,9 @@ argument is shell-quoted.
 - **Security** – trust-on-first-use host key verification with fingerprint confirmation and a
   loud warning if a key changes; stored passwords/keys are encrypted with an AES-GCM key held
   in the Android Keystore; backups of app data are disabled.
+  The VNC console and the connection form (password, key passphrase, private key) set
+  `FLAG_SECURE`, so they are hidden from screenshots, screen recording and the Recents thumbnail.
+  Turn **Block screenshots** off in the theme menu on the connections screen to allow them (default: on).
 - **Machines** – search, filter by state, per-VM CPU and memory sparklines, one-tap primary
   action plus a full action menu; confirmations for destructive actions; VMs whose
   customize-before-install setup isn't finished are marked "Setup not finished".

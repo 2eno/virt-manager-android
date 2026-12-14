@@ -1,6 +1,7 @@
 package dev.virtmanager.android.data
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
@@ -22,6 +23,8 @@ class ConnectionRepository(private val context: Context) : KnownHosts {
     private val knownHostsKey = stringPreferencesKey("known_hosts")
     private val themeKey = stringPreferencesKey("theme")
 
+    private val blockScreenshotsKey = booleanPreferencesKey("block_screenshots")
+
     private val listSerializer = ListSerializer(ConnectionProfile.serializer())
     private val hostsSerializer = MapSerializer(String.serializer(), String.serializer())
 
@@ -35,6 +38,14 @@ class ConnectionRepository(private val context: Context) : KnownHosts {
 
     suspend fun setThemeMode(mode: ThemeMode) {
         context.dataStore.edit { it[themeKey] = mode.name }
+    }
+
+    val blockScreenshots: Flow<Boolean> = context.dataStore.data.map { prefs ->
+        prefs[blockScreenshotsKey] ?: BLOCK_SCREENSHOTS_DEFAULT
+    }
+
+    suspend fun setBlockScreenshots(block: Boolean) {
+        context.dataStore.edit { it[blockScreenshotsKey] = block }
     }
 
     suspend fun get(id: String): ConnectionProfile? = connections.first().firstOrNull { it.id == id }
@@ -84,3 +95,6 @@ class ConnectionRepository(private val context: Context) : KnownHosts {
 }
 
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
+
+/** FLAG_SECURE on the console and credential screens is on unless the user opts out. */
+const val BLOCK_SCREENSHOTS_DEFAULT = true

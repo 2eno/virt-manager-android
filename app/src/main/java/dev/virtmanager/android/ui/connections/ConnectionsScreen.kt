@@ -36,6 +36,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LargeTopAppBar
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -80,6 +82,7 @@ fun ConnectionsScreen(
     val error by vm.error.collectAsState()
     val passwordFor by vm.passwordRequest.collectAsState()
     val theme by vm.themeMode.collectAsState()
+    val blockScreenshots by vm.blockScreenshots.collectAsState()
     var deleting by remember { mutableStateOf<ConnectionProfile?>(null) }
     var themeMenu by remember { mutableStateOf(false) }
 
@@ -105,6 +108,12 @@ fun ConnectionsScreen(
                                     onClick = { vm.setTheme(mode); themeMenu = false },
                                 )
                             }
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text(stringResource(R.string.connections_block_screenshots)) },
+                                leadingIcon = { Checkbox(checked = blockScreenshots, onCheckedChange = null) },
+                                onClick = { vm.setBlockScreenshots(!blockScreenshots) },
+                            )
                         }
                     }
                 },
