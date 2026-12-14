@@ -24,6 +24,11 @@ import javax.crypto.spec.SecretKeySpec
 object FakeAndroidKeyStore {
     private val keys = mutableMapOf<String, SecretKey>()
 
+    /** Makes the next [engineGetEntry] calls throw, as a permanently invalidated key does. */
+    @Volatile var failGets = 0
+
+    fun reset() { keys.clear(); failGets = 0 }
+
     fun install() {
         if (Security.getProvider("AndroidKeyStore") != null) return
         Security.addProvider(object : Provider("AndroidKeyStore", 1.0, "fake") {
@@ -36,8 +41,10 @@ object FakeAndroidKeyStore {
 
     class StoreSpi : KeyStoreSpi() {
         override fun engineGetKey(alias: String, password: CharArray?): Key? = keys[alias]
-        override fun engineGetEntry(alias: String, protParam: KeyStore.ProtectionParameter?): KeyStore.Entry? =
-            keys[alias]?.let { KeyStore.SecretKeyEntry(it) }
+        override fun engineGetEntry(alias: String, protParam: KeyStore.ProtectionParameter?): KeyStore.Entry? {
+            if (failGets > 0) { failGets--; throw java.security.UnrecoverableKeyException("Key permanently invalidated") }
+            return keys[alias]?.let { KeyStore.SecretKeyEntry(it) }
+        }
         override fun engineGetCertificateChain(alias: String?): Array<Certificate>? = null
         override fun engineGetCertificate(alias: String?): Certificate? = null
         override fun engineGetCreationDate(alias: String?): Date = Date()
