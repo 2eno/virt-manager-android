@@ -88,7 +88,10 @@ class VirshClient(
         return results
     }
 
-    /** Quoting for virsh's own command parser (used inside [script]). */
+    /**
+     * Quoting for virsh's own command parser. Only for [script], whose whole text then goes
+     * through [virshCommand] and is shell-quoted as one argument by [Shell.join].
+     */
     private fun virshQuote(arg: String): String =
         if (arg.isNotEmpty() && arg.all { it.isLetterOrDigit() || it in "_-.:/@+=,%" }) arg
         else "\"" + arg.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
