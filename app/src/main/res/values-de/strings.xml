@@ -7,6 +7,9 @@
     <string name="action_edit">Bearbeiten</string>
     <string name="action_more">Weitere Optionen</string>
     <string name="action_dismiss">Schließen</string>
+    <string name="action_back">Zurück</string>
+    <string name="action_refresh">Aktualisieren</string>
+    <string name="action_disconnect">Trennen</string>
 
     <!-- Shared dialogs (ui/components/Dialogs.kt) -->
     <string name="password_label">Passwort</string>
@@ -33,9 +36,52 @@
     <string name="connections_status_connected">Verbunden</string>
     <string name="connections_status_connecting">Wird verbunden…</string>
     <string name="connections_status_not_connected">Nicht verbunden</string>
-    <string name="connections_disconnect">Trennen</string>
     <string name="connections_password_title">Mit %1$s verbinden</string>
     <string name="connections_password_jump_host">Jump-Host %1$s: %2$s</string>
     <string name="connections_delete_title">Verbindung löschen?</string>
     <string name="connections_delete_message">„%1$s“ und die gespeicherten Zugangsdaten werden von diesem Gerät entfernt. Auf dem Host wird nichts geändert.</string>
+
+    <!-- Host screen (ui/host/HostScreen.kt) -->
+    <string name="host_tab_machines">Maschinen</string>
+    <string name="host_tab_overview">Host</string>
+    <string name="host_tab_networks">Netzwerke</string>
+    <string name="host_tab_storage">Speicher</string>
+    <string name="host_new_vm">Neue VM</string>
+
+    <!-- Host tab (ui/host/OverviewTab.kt) -->
+    <string name="overview_host_cpu">Host-CPU</string>
+    <plurals name="overview_logical_cpus">
+        <item quantity="one">%1$d logische CPU</item>
+        <item quantity="other">%1$d logische CPUs</item>
+    </plurals>
+    <string name="overview_host_memory">Host-RAM</string>
+    <string name="overview_memory_total">von %1$s</string>
+    <string name="overview_guests">Gäste</string>
+    <string name="overview_running">Wird ausgeführt</string>
+    <string name="overview_running_count">%1$d von %2$d</string>
+    <string name="overview_memory_allocated">Zugewiesener Arbeitsspeicher</string>
+    <string name="overview_vcpus_in_use">Genutzte vCPUs</string>
+    <string name="overview_memory_committed">Zugesicherter Arbeitsspeicher</string>
+    <string name="overview_host">Host</string>
+    <string name="overview_hostname">Hostname</string>
+    <string name="overview_hypervisor">Hypervisor</string>
+    <string name="overview_connection">Verbindung</string>
+    <string name="overview_architecture">Architektur</string>
+    <string name="overview_cpus">CPUs</string>
+    <string name="overview_topology">Topologie</string>
+    <plurals name="overview_sockets">
+        <item quantity="one">%1$d Socket</item>
+        <item quantity="other">%1$d Sockets</item>
+    </plurals>
+    <plurals name="overview_cores">
+        <item quantity="one">%1$d Kern</item>
+        <item quantity="other">%1$d Kerne</item>
+    </plurals>
+    <plurals name="overview_threads">
+        <item quantity="one">%1$d Thread</item>
+        <item quantity="other">%1$d Threads</item>
+    </plurals>
+    <string name="overview_frequency">Frequenz</string>
+    <string name="overview_numa_cells">NUMA-Zellen</string>
+    <string name="overview_memory">Arbeitsspeicher</string>
 </resources>

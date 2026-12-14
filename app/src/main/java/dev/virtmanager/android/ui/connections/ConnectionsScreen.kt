@@ -222,7 +222,7 @@ private fun ConnectionCard(
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     if (status == ConnectionStatus.Connected) {
                         DropdownMenuItem(
-                            text = { Text(stringResource(R.string.connections_disconnect)) },
+                            text = { Text(stringResource(R.string.action_disconnect)) },
                             leadingIcon = { Icon(Icons.Outlined.LinkOff, null) },
                             onClick = { menu = false; onDisconnect() },
                         )

@@ -1,5 +1,6 @@
 package dev.virtmanager.android.ui.host
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
@@ -38,17 +39,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
+import dev.virtmanager.android.R
 import dev.virtmanager.android.ui.app
 import dev.virtmanager.android.ui.components.ErrorBanner
 
-private enum class HostTab(val label: String, val icon: ImageVector, val selectedIcon: ImageVector) {
-    MACHINES("Machines", Icons.Outlined.Computer, Icons.Filled.Computer),
-    OVERVIEW("Host", Icons.Outlined.Insights, Icons.Filled.Insights),
-    NETWORKS("Networks", Icons.Outlined.Hub, Icons.Filled.Hub),
-    STORAGE("Storage", Icons.Outlined.Storage, Icons.Filled.Storage),
+private enum class HostTab(@param:StringRes val label: Int, val icon: ImageVector, val selectedIcon: ImageVector) {
+    MACHINES(R.string.host_tab_machines, Icons.Outlined.Computer, Icons.Filled.Computer),
+    OVERVIEW(R.string.host_tab_overview, Icons.Outlined.Insights, Icons.Filled.Insights),
+    NETWORKS(R.string.host_tab_networks, Icons.Outlined.Hub, Icons.Filled.Hub),
+    STORAGE(R.string.host_tab_storage, Icons.Outlined.Storage, Icons.Filled.Storage),
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -89,7 +92,7 @@ fun HostScreen(
                         )
                     }
                 },
-                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.action_back)) } },
                 actions = {
                     IconButton(onClick = {
                         vm.refresh()
@@ -98,8 +101,8 @@ fun HostScreen(
                             HostTab.STORAGE -> vm.loadPools()
                             else -> Unit
                         }
-                    }) { Icon(Icons.Outlined.Refresh, "Refresh") }
-                    IconButton(onClick = { vm.disconnect(); onBack() }) { Icon(Icons.Outlined.LinkOff, "Disconnect") }
+                    }) { Icon(Icons.Outlined.Refresh, stringResource(R.string.action_refresh)) }
+                    IconButton(onClick = { vm.disconnect(); onBack() }) { Icon(Icons.Outlined.LinkOff, stringResource(R.string.action_disconnect)) }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
             )
@@ -111,7 +114,7 @@ fun HostScreen(
                         selected = tab == i,
                         onClick = { tab = i },
                         icon = { Icon(if (tab == i) t.selectedIcon else t.icon, null) },
-                        label = { Text(t.label) },
+                        label = { Text(stringResource(t.label)) },
                     )
                 }
             }
@@ -121,7 +124,7 @@ fun HostScreen(
                 ExtendedFloatingActionButton(
                     onClick = onNewVm,
                     icon = { Icon(Icons.Filled.Add, null) },
-                    text = { Text("New VM") },
+                    text = { Text(stringResource(R.string.host_new_vm)) },
                 )
             }
         },
