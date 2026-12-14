@@ -74,6 +74,7 @@ import dev.virtmanager.android.data.AuthMethod
 import dev.virtmanager.android.data.ConnectionProfile
 import dev.virtmanager.android.data.JumpChain
 import dev.virtmanager.android.data.SecretCipher
+import dev.virtmanager.android.ssh.PrivateKeyFile
 import dev.virtmanager.android.ssh.SshCrypto
 import dev.virtmanager.android.ui.app
 import dev.virtmanager.android.ui.theme.MonoStyle
@@ -108,6 +109,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
     var savePassword by remember { mutableStateOf(true) }
     var privateKey by remember { mutableStateOf("") }
     var passphrase by remember { mutableStateOf("") }
+    var keyError by remember { mutableStateOf<String?>(null) }
     var sudo by remember { mutableStateOf(false) }
     var compression by remember { mutableStateOf(true) }
     var autoConnect by remember { mutableStateOf(false) }
@@ -139,9 +141,18 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
         loaded = true
     }
 
-    val importKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) {
-            context.contentResolver.openInputStream(uri)?.use { privateKey = it.readBytes().toString(Charsets.UTF_8).trim() + "\n" }
+    val importKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { picked: Uri? ->
+        if (picked == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            // Off the main thread: the document may come from a slow provider (a cloud drive).
+            val read = withContext(Dispatchers.IO) {
+                runCatching {
+                    context.contentResolver.openInputStream(picked)?.use(PrivateKeyFile::read)
+                        ?: error("openInputStream returned null")
+                }
+            }
+            read.onSuccess { privateKey = it; keyError = null }
+                .onFailure { keyError = if (it is IllegalArgumentException) it.message else "Could not read the file" }
         }
     }
 
@@ -261,8 +272,10 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                 SwitchRow("Remember password", "Encrypted with a hardware-backed key on this device", savePassword) { savePassword = it }
             } else {
                 OutlinedTextField(
-                    privateKey, { privateKey = it },
+                    privateKey, { privateKey = it; keyError = null },
                     label = { Text("Private key (OpenSSH / PEM)") },
+                    isError = keyError != null,
+                    supportingText = keyError?.let { message -> { Text(message) } },
                     // Keep keyboards from learning or syncing the key.
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     textStyle = MonoStyle,
@@ -279,6 +292,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                         scope.launch {
                             val key = withContext(Dispatchers.Default) { SshCrypto.generateEd25519("virt-manager-android") }
                             privateKey = key.privateKeyPem
+                            keyError = null
                             passphrase = ""
                             publicKey = key.publicKeyLine
                         }
