@@ -109,6 +109,7 @@ class DeleteDomainTest {
         val host = FakeHost(
             "dumpxml --inactive --security-info web" to ok(web),
             "vol-path --pool fast data.qcow2" to ok("/fast/data.qcow2\n"),
+            "snapshot-list" to ok(),
             "list --all --uuid --name" to ok("$webUuid web\n$dbUuid db\n"),
             // The saved configuration, then the live XML (the same for a VM that is shut off).
             "dumpxml --inactive $dbUuid" to ok("$db\n__VMA_SEP__$db\n__VMA_SEP__"),
@@ -121,6 +122,34 @@ class DeleteDomainTest {
                 VirshClient.DiskCandidate("vdc", "/fast/data.qcow2", listOf("db")),
             ),
             c,
+        )
+    }
+
+    /** A VM with one disk and no other VMs, whose `snapshot-list` fails with [error]. */
+    private fun snapshotListFails(error: String) = FakeHost(
+        "dumpxml --inactive --security-info web" to ok(
+            "<domain type='kvm'><name>web</name><devices><disk type='file' device='disk'>" +
+                "<source file='/pool/web.qcow2'/><target dev='vda' bus='virtio'/></disk></devices></domain>",
+        ),
+        "snapshot-list" to err(error),
+        "list --all --uuid --name" to ok("$webUuid web\n"),
+    )
+
+    @Test fun candidatesFailWhenSnapshotsCannotBeListed() = runBlocking {
+        val host = snapshotListFails("Timed out during operation: cannot acquire state change lock")
+        try {
+            VirshClient(host, "qemu:///system").deletionCandidates("web")
+            fail("expected an error")
+        } catch (e: VirshException) {
+            assertTrue(e.message!!, e.message!!.contains("state change lock"))
+        }
+    }
+
+    @Test fun candidatesAreTheCurrentDisksWithoutSnapshotSupport() = runBlocking {
+        val host = snapshotListFails("this function is not supported by the connection driver: virDomainSnapshotNum")
+        assertEquals(
+            listOf(VirshClient.DiskCandidate("vda", "/pool/web.qcow2", emptyList())),
+            VirshClient(host, "qemu:///system").deletionCandidates("web"),
         )
     }
 

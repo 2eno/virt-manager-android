@@ -408,8 +408,14 @@ class VirshClient(
         // External snapshots leave the older images and memory files behind the current disk.
         val diskTargets = resolved.map { it.first }.toSet()
         val dom = domainArg(name)
-        val snapshotNames = runCatching { virsh("snapshot-list", "--name", dom).lines().map { it.trim() }.filter { it.isNotEmpty() } }
-            .getOrDefault(emptyList())
+        // A failed listing must reach the caller, or those files would be left behind unmentioned.
+        // Only a hypervisor driver without snapshot support means there are none.
+        val snapshotNames = try {
+            virsh("snapshot-list", "--name", dom).lines().map { it.trim() }.filter { it.isNotEmpty() }
+        } catch (e: VirshException) {
+            if (e.message?.contains("not supported by the connection driver", true) != true) throw e
+            emptyList()
+        }
         val extra = snapshotFiles(dom, snapshotNames).flatMap { (snap, f) ->
             (f.overlays + f.base).filterKeys { it in diskTargets }.map { (t, p) -> Triple(t, p, setOf(p)) } +
                 listOfNotNull(f.memory?.let { Triple("memory of $snap", it, setOf(it)) })
