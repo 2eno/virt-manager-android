@@ -10,6 +10,7 @@
     <string name="action_back">Retour</string>
     <string name="action_refresh">Recharger</string>
     <string name="action_disconnect">Déconnecter</string>
+    <string name="action_retry">Réessayer</string>
 
     <!-- Shared dialogs (ui/components/Dialogs.kt) -->
     <string name="password_label">Mot de passe</string>

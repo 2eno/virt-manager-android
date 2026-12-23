@@ -5,7 +5,11 @@ import androidx.lifecycle.viewModelScope
 import dev.virtmanager.android.VirtManagerApp
 import dev.virtmanager.android.data.ConnectionManager
 import dev.virtmanager.android.ssh.SshSession
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -21,41 +25,57 @@ class SerialViewModel(
     private val app: VirtManagerApp,
     private val connectionId: String,
     val vmName: String,
+    private val openPty: suspend () -> SshSession.PtyChannel = {
+        val conn = app.connections.connect(connectionId)
+        conn.ssh.openPty(conn.virsh.consoleCommand(vmName))
+    },
 ) : ViewModel() {
     private val _state = MutableStateFlow(SerialUiState())
     val state = _state.asStateFlow()
-    private var pty: SshSession.PtyChannel? = null
+    @Volatile private var pty: SshSession.PtyChannel? = null
+    private var connection: Job? = null
     private val terminal = LineTerminal()
 
     init {
         connect()
     }
 
-    fun connect() = viewModelScope.launch(Dispatchers.IO) {
+    /** Opens the console, unless it is already open or opening: a second channel would be lost. */
+    fun connect() {
+        if (connection?.isActive == true) return
+        connection = viewModelScope.launch(Dispatchers.IO) { runConsole() }
+    }
+
+    private suspend fun CoroutineScope.runConsole() {
         try {
-            val conn = app.connections.connect(connectionId)
-            val channel = conn.ssh.openPty(conn.virsh.consoleCommand(vmName))
+            val channel = openPty()
             pty = channel
-            _state.update { it.copy(connected = true, error = null) }
-            // A Reader decodes UTF-8 sequences that straddle read boundaries correctly.
-            val reader = channel.input.reader(Charsets.UTF_8)
-            val buf = CharArray(8192)
-            var shown = 0L
-            while (true) {
-                val n = reader.read(buf)
-                if (n < 0) break
-                val text = String(buf, 0, n)
-                synchronized(terminal) { terminal.feed(text) }
-                // Copying the whole scrollback for every read is quadratic under a flood of
-                // output; show at most every 50 ms while more is waiting.
-                val now = System.nanoTime()
-                if (!reader.ready() || now - shown > 50_000_000) {
-                    shown = now
-                    _state.update { it.copy(lines = synchronized(terminal) { terminal.snapshot() }) }
+            try {
+                // onCleared may have run before it could see the channel.
+                ensureActive()
+                _state.update { it.copy(connected = true, error = null) }
+                // A Reader decodes UTF-8 sequences that straddle read boundaries correctly.
+                val reader = channel.input.reader(Charsets.UTF_8)
+                val buf = CharArray(8192)
+                var shown = 0L
+                while (true) {
+                    val n = reader.read(buf)
+                    if (n < 0) break
+                    val text = String(buf, 0, n)
+                    synchronized(terminal) { terminal.feed(text) }
+                    // Copying the whole scrollback for every read is quadratic under a flood of
+                    // output; show at most every 50 ms while more is waiting.
+                    val now = System.nanoTime()
+                    if (!reader.ready() || now - shown > 50_000_000) {
+                        shown = now
+                        _state.update { it.copy(lines = synchronized(terminal) { terminal.snapshot() }) }
+                    }
                 }
+                _state.update { it.copy(lines = synchronized(terminal) { terminal.snapshot() }) }
+                _state.update { it.copy(connected = false) }
+            } finally {
+                channel.close()
             }
-            _state.update { it.copy(lines = synchronized(terminal) { terminal.snapshot() }) }
-            _state.update { it.copy(connected = false) }
         } catch (t: Throwable) {
             _state.update { it.copy(connected = false, error = ConnectionManager.friendly(t)) }
         }
@@ -76,7 +96,14 @@ class SerialViewModel(
     }
 
     override fun onCleared() {
-        pty?.close()
+        // Closing writes to the network, and onCleared runs on the main thread.
+        val p = pty ?: return
+        closing.launch { runCatching { p.close() } }
+    }
+
+    private companion object {
+        /** Outlives the view models, whose own scope is already cancelled in onCleared. */
+        val closing = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
 }
 

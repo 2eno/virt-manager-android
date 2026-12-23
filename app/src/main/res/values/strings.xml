@@ -14,6 +14,7 @@
     <string name="action_back">Back</string>
     <string name="action_refresh">Refresh</string>
     <string name="action_disconnect">Disconnect</string>
+    <string name="action_retry">Retry</string>
 
     <!-- Shared dialogs (ui/components/Dialogs.kt) -->
     <string name="password_label">Password</string>

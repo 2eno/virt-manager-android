@@ -23,6 +23,7 @@ import java.io.OutputStream
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 data class SshTarget(
@@ -127,19 +128,17 @@ class SshSession private constructor(
         val input: InputStream = channel.inputStream
         val output: OutputStream = channel.outputStream
         val isOpen: Boolean get() = !channel.isClosed
+        private val closed = AtomicBoolean()
         fun resize(cols: Int, rows: Int) = channel.setPtySize(cols, rows, cols * 8, rows * 16)
-        fun close() = channel.disconnect()
+
+        /** Disconnects once, however often it is called. Writes to the network: not on the main thread. */
+        fun close() {
+            if (closed.compareAndSet(false, true)) channel.disconnect()
+        }
     }
 
-    suspend fun openPty(command: String, cols: Int = 100, rows: Int = 30): PtyChannel = withContext(Dispatchers.IO) {
-        val channel = session.openChannel("exec") as ChannelExec
-        channel.setCommand(command)
-        channel.setPty(true)
-        channel.setPtyType("xterm", cols, rows, cols * 8, rows * 16)
-        val pty = PtyChannel(channel)
-        channel.connect(15_000)
-        pty
-    }
+    suspend fun openPty(command: String, cols: Int = 100, rows: Int = 30): PtyChannel =
+        openPtyChannel(session.openChannel("exec") as ChannelExec, command, cols, rows)
 
     /**
      * A connection to [host]:[port] as seen from the SSH server, over a "direct-tcpip" channel.
@@ -249,6 +248,25 @@ class SshSession private constructor(
         }
     }
 }
+
+/**
+ * Starts [command] with a PTY on the not yet connected [channel]. If that fails or the caller is
+ * cancelled meanwhile, the channel is closed, off the caller's thread.
+ */
+internal suspend fun openPtyChannel(channel: ChannelExec, command: String, cols: Int, rows: Int): SshSession.PtyChannel =
+    openOnIo(close = { it.close() }) {
+        channel.setCommand(command)
+        channel.setPty(true)
+        channel.setPtyType("xterm", cols, rows, cols * 8, rows * 16)
+        val pty = SshSession.PtyChannel(channel)
+        try {
+            channel.connect(15_000)
+        } catch (t: Throwable) {
+            runCatching { pty.close() }
+            throw t
+        }
+        pty
+    }
 
 /**
  * Runs the blocking [open] on [Dispatchers.IO] and returns what it opened. When the caller is
