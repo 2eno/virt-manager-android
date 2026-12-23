@@ -198,7 +198,7 @@ fun UsageBar(fraction: Float, color: Color, modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun ErrorBanner(message: String?, onDismiss: () -> Unit, modifier: Modifier = Modifier) {
+fun ErrorBanner(message: String?, onDismiss: () -> Unit, modifier: Modifier = Modifier, onRetry: (() -> Unit)? = null) {
     AnimatedVisibility(visible = message != null, modifier = modifier) {
         Surface(
             color = MaterialTheme.colorScheme.errorContainer,
@@ -210,6 +210,7 @@ fun ErrorBanner(message: String?, onDismiss: () -> Unit, modifier: Modifier = Mo
                 Icon(Icons.Outlined.ErrorOutline, null)
                 Spacer(Modifier.width(12.dp))
                 Text(message.orEmpty(), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+                if (onRetry != null) TextButton(onClick = onRetry) { Text(stringResource(R.string.action_retry)) }
                 TextButton(onClick = onDismiss) { Text(stringResource(R.string.action_dismiss)) }
             }
         }

@@ -160,7 +160,8 @@ fun VmDetailScreen(
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth()) else Spacer(Modifier.padding(top = 4.dp))
-            ErrorBanner(state.error, onDismiss = vm::dismissError)
+            val retry: () -> Unit = { vm.retry() }
+            ErrorBanner(state.error, onDismiss = vm::dismissError, onRetry = retry.takeIf { state.canRetry })
 
             Row(
                 Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
