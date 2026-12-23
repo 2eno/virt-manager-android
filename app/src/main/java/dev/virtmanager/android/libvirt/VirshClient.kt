@@ -6,6 +6,8 @@ import dev.virtmanager.android.libvirt.config.HostDevice
 import dev.virtmanager.android.libvirt.config.HostInventory
 import dev.virtmanager.android.libvirt.config.OsVariant
 import dev.virtmanager.android.libvirt.config.SnapshotRepair
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * A thin, typed wrapper around the `virsh` CLI executed on the remote host. This is the Android
@@ -867,9 +869,19 @@ class VirshClient(
     suspend fun refreshPool(name: String) = virsh("pool-refresh", name)
     suspend fun deleteVolume(pool: String, volume: String) = virsh("vol-delete", "--pool", pool, volume)
 
+    /**
+     * Creates a volume and returns its path. If the path can't be read, the new volume is deleted
+     * again (best effort): the caller would not learn of it and so could not remove it.
+     */
     suspend fun createVolume(pool: String, name: String, sizeGiB: Int, format: String = "qcow2"): String {
+        // Outside the try: if this fails, the name may belong to a volume that was already there.
         virsh("vol-create-as", pool, name, "${sizeGiB}G", "--format", format)
-        return virsh("vol-path", "--pool", pool, name).trim()
+        return try {
+            virsh("vol-path", "--pool", pool, name).trim()
+        } catch (e: Throwable) {
+            withContext(NonCancellable) { runCatching { deleteVolume(pool, name) } }
+            throw e
+        }
     }
 
     /** A volume name based on [base] (e.g. "vm.qcow2") that doesn't exist in [pool] yet: vm.qcow2, vm-1.qcow2, ... */
