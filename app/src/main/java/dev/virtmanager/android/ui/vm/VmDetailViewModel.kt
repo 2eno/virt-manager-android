@@ -222,7 +222,9 @@ class VmDetailViewModel(
                 "Snapshot \"$snap\" holds the disks only: the memory of a VM with passed-through PCI devices can't be saved"
         }
     }
-    fun revertSnapshot(snap: String) = snapshotOp("Reverted to \"$snap\"") { revertSnapshot(name, snap); null }
+    fun revertSnapshot(snap: String) = snapshotOp("Reverted to \"$snap\"") {
+        revertSnapshot(name, snap)?.let { "Reverted to \"$snap\", but the CD-ROM settings could not be repaired: $it" }
+    }
     fun deleteSnapshot(snap: String) = viewModelScope.launch {
         _state.update { it.copy(busy = true) }
         try {

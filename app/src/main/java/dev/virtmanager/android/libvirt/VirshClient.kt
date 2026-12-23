@@ -796,10 +796,19 @@ class VirshClient(
         return m.contains("internal snapshot", true) && (m.contains("not supported", true) || m.contains("require", true))
     }
 
-    suspend fun revertSnapshot(name: String, snapshot: String) {
+    /** Returns why the CD-ROM repair after the revert failed, or null if it didn't. */
+    suspend fun revertSnapshot(name: String, snapshot: String): String? {
         virsh("snapshot-revert", domainArg(name), snapshot)
         // Best effort: a failed repair must not make the revert look failed.
-        runCatching { restoreSnapshotMedia(name, snapshot) }
+        return try {
+            val dom = domainArg(name)
+            repairSnapshotMedia(name, dom, snapshotXml(dom, snapshot))
+            null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.message ?: e.javaClass.simpleName
+        }
     }
 
     suspend fun deleteSnapshot(name: String, snapshot: String) {
@@ -815,7 +824,13 @@ class VirshClient(
      */
     suspend fun restoreSnapshotMedia(name: String, snapshot: String): Boolean {
         val dom = domainArg(name)
-        val snapXml = runCatching { virsh("snapshot-dumpxml", "--security-info", dom, snapshot) }.getOrNull() ?: return false
+        val snapXml = runCatching { snapshotXml(dom, snapshot) }.getOrNull() ?: return false
+        return repairSnapshotMedia(name, dom, snapXml)
+    }
+
+    private suspend fun snapshotXml(dom: String, snapshot: String) = virsh("snapshot-dumpxml", "--security-info", dom, snapshot)
+
+    private suspend fun repairSnapshotMedia(name: String, dom: String, snapXml: String): Boolean {
         var repaired = false
         SnapshotRepair.fixSnapshot(snapXml)?.let { fixed ->
             virsh("snapshot-create", dom, "/dev/stdin", "--redefine", stdin = fixed)
