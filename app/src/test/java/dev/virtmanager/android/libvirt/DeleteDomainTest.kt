@@ -45,19 +45,60 @@ class DeleteDomainTest {
 
     @Test fun undefineSucceedsWhenTheVmIsGoneDespiteAnError() = runBlocking {
         // e.g. the definition was removed but cleaning up NVRAM failed afterwards.
-        val host = FakeHost("undefine" to err("cannot delete nvram"), "domuuid" to err("Domain not found"))
+        val host = FakeHost("undefine" to err("cannot delete nvram"), "list --all" to ok("$dbUuid db\n"))
         VirshClient(host, "qemu:///system").undefine("web")
         assertEquals(1, host.commands.count { "undefine" in it })
     }
 
     @Test fun undefineReportsRealErrors() = runBlocking {
-        val host = FakeHost("undefine" to err("Requested operation is not valid: domain has snapshots"), "domuuid" to ok("1\n"))
+        val host = FakeHost(
+            "undefine" to err("Requested operation is not valid: domain has snapshots"),
+            "list --all" to ok("$webUuid web\n"),
+        )
         try {
             VirshClient(host, "qemu:///system").undefine("web")
             fail("expected an error")
         } catch (e: VirshException) {
             assertTrue(e.message!!.contains("snapshots"))
         }
+    }
+
+    /** A shut-off VM whose `undefine` fails; `domuuid` fails too, and `list` answers [list]. */
+    private fun undefineFails(list: ExecResult) = FakeHost(
+        "dominfo" to ok(shutOff),
+        "undefine" to err("cannot delete nvram"),
+        "domuuid" to lost,
+        "list --all" to list,
+        "vol-delete" to ok(),
+    )
+
+    private fun assertUndefineFailureKeepsTheDisks(host: FakeHost, name: String) = runBlocking {
+        try {
+            VirshClient(host, "qemu:///system").deleteDomain(name, listOf("/pool/web.qcow2"))
+            fail("expected an error")
+        } catch (e: VirshException) {
+            assertEquals("cannot delete nvram", e.message)
+        }
+        assertTrue("${host.commands}", host.commands.none { "vol-delete" in it })
+    }
+
+    @Test fun deleteKeepsTheDisksWhenTheVmCannotBeConfirmedGone() {
+        assertUndefineFailureKeepsTheDisks(undefineFails(lost), "web")
+    }
+
+    @Test fun deleteKeepsTheDisksWhenTheVmIsStillListed() {
+        assertUndefineFailureKeepsTheDisks(undefineFails(ok("$webUuid web\n")), "web")
+    }
+
+    @Test fun deleteKeepsTheDisksWhenTheVmIsStillListedUnderItsUuid() {
+        // A VM named "2" is passed to virsh as its UUID.
+        assertUndefineFailureKeepsTheDisks(undefineFails(ok("$webUuid 2\n")), "2")
+    }
+
+    @Test fun deleteContinuesWhenUndefineFailsButTheVmIsNoLongerListed() = runBlocking {
+        val host = undefineFails(ok("$dbUuid db\n"))
+        val report = VirshClient(host, "qemu:///system").deleteDomain("web", listOf("/pool/web.qcow2"))
+        assertEquals(listOf("/pool/web.qcow2"), report.deleted)
     }
 
     @Test fun deleteForcesOffARunningVmFirst() = runBlocking {
