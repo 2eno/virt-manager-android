@@ -68,6 +68,83 @@ class DeleteDomainTest {
         assertTrue(destroy in 0 until undefine)
     }
 
+    /** A running VM "web" whose `dominfo` answers are taken from [infos] in turn. */
+    private fun hostAnswering(vararg infos: ExecResult, destroy: ExecResult = ok(), list: ExecResult = ok("$webUuid web\n")) =
+        object : CommandRunner {
+            val commands = mutableListOf<String>()
+            private var asked = 0
+            override suspend fun run(command: String, stdin: String?): ExecResult {
+                commands += command
+                return when {
+                    "dominfo" in command -> infos[minOf(asked++, infos.lastIndex)]
+                    "destroy" in command -> destroy
+                    "list --all" in command -> list
+                    "undefine" in command || "vol-delete" in command -> ok()
+                    else -> err("unexpected command")
+                }
+            }
+        }
+
+    private val running = ok("State: running\n")
+    private val lost = err("failed to connect to the hypervisor")
+    private val notFound = err("failed to get domain 'web'")
+    private val destroyFailed = err("Failed to destroy domain 'web'")
+
+    private fun assertDeleteAborts(host: CommandRunner, commands: List<String>, message: String) = runBlocking {
+        try {
+            VirshClient(host, "qemu:///system").deleteDomain("web", listOf("/pool/web.qcow2"))
+            fail("expected an error")
+        } catch (e: VirshException) {
+            assertTrue(e.message, e.message!!.contains(message))
+        }
+        assertTrue("$commands", commands.none { "undefine" in it || "vol-delete" in it })
+    }
+
+    @Test fun deleteAbortsWhenTheStateCannotBeRead() {
+        val host = hostAnswering(lost)
+        assertDeleteAborts(host, host.commands, "failed to connect")
+    }
+
+    @Test fun deleteAbortsWhenNeitherStateNorVmListCanBeRead() {
+        val host = hostAnswering(lost, list = lost)
+        assertDeleteAborts(host, host.commands, "failed to connect")
+    }
+
+    @Test fun deleteAbortsWhenARunningVmCannotBeForcedOff() {
+        val host = hostAnswering(running, destroy = destroyFailed)
+        assertDeleteAborts(host, host.commands, "Failed to destroy")
+    }
+
+    @Test fun deleteAbortsWhenTheStateIsUnreadableAfterAFailedForceOff() {
+        val host = hostAnswering(running, lost, destroy = destroyFailed)
+        assertDeleteAborts(host, host.commands, "failed to connect")
+    }
+
+    @Test fun deleteAbortsWhenDominfoGivesNoStateAndForcingOffFails() {
+        val host = hostAnswering(ok("Name: web\n"), destroy = destroyFailed)
+        assertDeleteAborts(host, host.commands, "Failed to destroy")
+    }
+
+    @Test fun deleteContinuesWhenTheVmStoppedBeforeItWasForcedOff() = runBlocking {
+        val host = hostAnswering(running, ok(shutOff), destroy = err("Requested operation is not valid: domain is not running"))
+        val report = VirshClient(host, "qemu:///system").deleteDomain("web", listOf("/pool/web.qcow2"))
+        assertEquals(listOf("/pool/web.qcow2"), report.deleted)
+        assertTrue(host.commands.any { "undefine web" in it })
+    }
+
+    @Test fun deleteContinuesWhenTheVmVanishedBeforeItWasForcedOff() = runBlocking {
+        val host = hostAnswering(running, notFound, destroy = notFound, list = ok())
+        val report = VirshClient(host, "qemu:///system").deleteDomain("web", listOf("/pool/web.qcow2"))
+        assertEquals(listOf("/pool/web.qcow2"), report.deleted)
+    }
+
+    @Test fun deleteContinuesWhenTheVmIsAlreadyGone() = runBlocking {
+        val host = hostAnswering(notFound, list = ok())
+        val report = VirshClient(host, "qemu:///system").deleteDomain("web", listOf("/pool/web.qcow2"))
+        assertEquals(listOf("/pool/web.qcow2"), report.deleted)
+        assertTrue(host.commands.none { "destroy" in it })
+    }
+
     @Test fun deleteReportsFilesItCouldNotRemove() = runBlocking {
         val host = FakeHost(
             "dominfo" to ok(shutOff),
