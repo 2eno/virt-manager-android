@@ -7,6 +7,7 @@
     <string name="action_edit">Bearbeiten</string>
     <string name="action_more">Weitere Optionen</string>
     <string name="action_dismiss">Schließen</string>
+    <string name="action_retry">Erneut versuchen</string>
 
     <!-- Shared dialogs (ui/components/Dialogs.kt) -->
     <string name="password_label">Passwort</string>

@@ -74,6 +74,17 @@ fun HostScreen(
         state.message?.let { snackbar.showSnackbar(it); vm.dismissMessage() }
     }
 
+    // Loads wait for the refresh, so that they don't run into the failure it is about to clear.
+    val refresh: () -> Unit = {
+        vm.refresh {
+            when (HostTab.entries[tab]) {
+                HostTab.NETWORKS -> vm.loadNetworks()
+                HostTab.STORAGE -> vm.loadPools()
+                else -> Unit
+            }
+        }
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -91,14 +102,7 @@ fun HostScreen(
                 },
                 navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
-                    IconButton(onClick = {
-                        vm.refresh()
-                        when (HostTab.entries[tab]) {
-                            HostTab.NETWORKS -> vm.loadNetworks()
-                            HostTab.STORAGE -> vm.loadPools()
-                            else -> Unit
-                        }
-                    }) { Icon(Icons.Outlined.Refresh, "Refresh") }
+                    IconButton(onClick = refresh) { Icon(Icons.Outlined.Refresh, "Refresh") }
                     IconButton(onClick = { vm.disconnect(); onBack() }) { Icon(Icons.Outlined.LinkOff, "Disconnect") }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -128,7 +132,7 @@ fun HostScreen(
         snackbarHost = { SnackbarHost(snackbar) },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
-            ErrorBanner(state.error, onDismiss = vm::dismissError)
+            ErrorBanner(state.error, onDismiss = vm::dismissError, onRetry = refresh.takeIf { state.canRetry })
             when (HostTab.entries[tab]) {
                 HostTab.MACHINES -> MachinesTab(state, vm, onOpenVm, onConsole)
                 HostTab.OVERVIEW -> OverviewTab(state)

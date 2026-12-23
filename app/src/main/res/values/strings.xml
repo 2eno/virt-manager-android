@@ -11,6 +11,7 @@
     <!-- Content description of an overflow menu button. -->
     <string name="action_more">More</string>
     <string name="action_dismiss">Dismiss</string>
+    <string name="action_retry">Retry</string>
 
     <!-- Shared dialogs (ui/components/Dialogs.kt) -->
     <string name="password_label">Password</string>

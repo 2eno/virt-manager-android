@@ -60,6 +60,8 @@ data class HostUiState(
     /** Shut-off VMs whose setup ("Customize configuration before install") isn't finished. */
     val pendingSetup: Set<String> = emptySet(),
     val error: String? = null,
+    /** The last poll failed: offer to try again. */
+    val canRetry: Boolean = false,
     val message: String? = null,
 )
 
@@ -75,23 +77,29 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
     private var pollFailed = false
     private var checkedInactive: Set<String>? = null
 
-    private suspend fun conn(): LiveConnection = app.connections.connect(connectionId)
+    /** [automatic] is true for what the user did not ask for, see [ConnectionManager.connect]. */
+    private suspend fun conn(automatic: Boolean = false): LiveConnection =
+        app.connections.connect(connectionId, automatic = automatic)
 
     init {
         viewModelScope.launch {
             app.repository.get(connectionId)?.let { p ->
                 _state.update { it.copy(title = p.name, uri = p.displayUri) }
             }
-            runCatching { conn().virsh.hostDetails() }
-                .onSuccess { d -> _state.update { it.copy(details = d) } }
+            loadDetails()
         }
+    }
+
+    private suspend fun loadDetails() {
+        runCatching { conn(automatic = true).virsh.hostDetails() }
+            .onSuccess { d -> _state.update { it.copy(details = d) } }
     }
 
     fun startPolling() {
         if (pollJob?.isActive == true) return
         pollJob = viewModelScope.launch {
             while (isActive) {
-                poll()
+                poll(automatic = true)
                 delay(2000)
             }
         }
@@ -106,10 +114,10 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
     // can't overwrite a newer one and the tracker doesn't see two samples a few ms apart.
     private val pollLock = Mutex()
 
-    private suspend fun poll() = pollLock.withLock {
+    private suspend fun poll(automatic: Boolean = false) = pollLock.withLock {
         try {
             val sentAt = System.nanoTime()
-            val snap = conn().virsh.pollHost()
+            val snap = conn(automatic).virsh.pollHost()
             val metrics = tracker.update(snap.domains, sentAt)
             snap.cpu?.let(cpuTracker::update)
             _state.update { s ->
@@ -125,14 +133,17 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
                     } ?: s.hostMemHistory,
                     // Clear only a polling error; an action's error stays until dismissed.
                     error = if (pollFailed) null else s.error,
+                    canRetry = false,
                 )
             }
+            // Back after a failure: what couldn't be loaded when the screen opened.
+            if (pollFailed && _state.value.details == null) loadDetails()
             pollFailed = false
         } catch (e: CancellationException) {
             throw e // the screen went away mid-poll: not an error to show
         } catch (t: Throwable) {
             pollFailed = true
-            _state.update { it.copy(loading = false, error = ConnectionManager.friendly(t)) }
+            _state.update { it.copy(loading = false, error = ConnectionManager.friendly(t), canRetry = true) }
             return@withLock
         }
         refreshPendingSetups()
@@ -147,11 +158,15 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
         val due = inactive != checkedInactive || pollCount++ % 15 == 0
         if (!due) return
         checkedInactive = inactive
-        runCatching { conn().virsh.pendingSetups(inactive.toList()) }
+        runCatching { conn(automatic = true).virsh.pendingSetups(inactive.toList()) }
             .onSuccess { pending -> _state.update { it.copy(pendingSetup = pending) } }
     }
 
-    fun refresh() = viewModelScope.launch { poll() }
+    /** The user's refresh or retry: connects even after a failure, then runs [then]. */
+    fun refresh(then: () -> Unit = {}) = viewModelScope.launch {
+        poll()
+        then()
+    }
 
     fun dismissError() = _state.update { it.copy(error = null) }
     fun dismissMessage() = _state.update { it.copy(message = null) }
@@ -225,7 +240,7 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
 
     fun loadNetworks() = viewModelScope.launch {
         try {
-            val v = conn().virsh
+            val v = conn(automatic = true).virsh
             val list = v.networks().map { n -> n to runCatching { v.networkDetails(n.name) }.getOrNull() }
             _state.update { it.copy(networks = list) }
         } catch (t: Throwable) {
@@ -244,7 +259,7 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
 
     fun loadPools() = viewModelScope.launch {
         try {
-            val pools = conn().virsh.pools()
+            val pools = conn(automatic = true).virsh.pools()
             _state.update { it.copy(pools = pools) }
         } catch (t: Throwable) {
             _state.update { it.copy(pools = it.pools ?: emptyList(), error = ConnectionManager.friendly(t)) }
@@ -253,7 +268,7 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
 
     fun loadVolumes(pool: String) = viewModelScope.launch {
         try {
-            val vols = conn().virsh.volumes(pool)
+            val vols = conn(automatic = true).virsh.volumes(pool)
             _state.update { it.copy(volumes = it.volumes + (pool to vols)) }
         } catch (t: Throwable) {
             _state.update { it.copy(error = ConnectionManager.friendly(t)) }
