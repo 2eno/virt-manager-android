@@ -307,9 +307,19 @@ class VirshClient(
      * metadata, NVRAM and TPM state), then delete each file in [deletePaths] through libvirt.
      * Files that libvirt doesn't manage, or that are in a stopped pool, are reported rather than
      * silently left behind.
+     *
+     * @throws VirshException if the VM can't be confirmed as off or gone; nothing is removed then.
      */
     suspend fun deleteDomain(name: String, deletePaths: List<String> = emptyList()): DeleteReport {
-        if (runCatching { domInfo(name).state.isActive }.getOrDefault(false)) runCatching { destroy(name) }
+        // undefine succeeds on a running VM too, and vol-delete would then remove disks in use.
+        if (!isOffOrGone(name)) {
+            try {
+                destroy(name)
+            } catch (e: VirshException) {
+                // It may have stopped by itself in the meantime.
+                if (!isOffOrGone(name)) throw e
+            }
+        }
         undefine(name)
         val deleted = mutableListOf<String>()
         val failed = mutableListOf<Pair<String, String>>()
@@ -332,6 +342,20 @@ class VirshClient(
         }
         return DeleteReport(deleted, failed)
     }
+
+    /**
+     * Whether the host says that the VM [name] is shut off, or no longer lists it.
+     *
+     * @throws VirshException if neither can be told.
+     */
+    private suspend fun isOffOrGone(name: String): Boolean =
+        try {
+            domInfo(name).state == DomainState.SHUTOFF
+        } catch (e: VirshException) {
+            val gone = runCatching { domainList().named(name) == null }.getOrDefault(false)
+            if (!gone) throw e
+            true
+        }
 
     private suspend fun fileExists(path: String): Boolean =
         runner.run("test -e ${Shell.quote(path)}", null).ok
