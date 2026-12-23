@@ -5,6 +5,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.virtmanager.android.VirtManagerApp
 import dev.virtmanager.android.data.ConnectionManager
+import dev.virtmanager.android.util.AppLog
 import dev.virtmanager.android.vnc.RfbClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +29,8 @@ data class VncUiState(
     val frameId: Long = 0,
 )
 
+private const val TAG = "Vnc"
+
 class VncViewModel internal constructor(
     val vmName: String,
     /**
@@ -39,6 +42,7 @@ class VncViewModel internal constructor(
 ) : ViewModel() {
     constructor(app: VirtManagerApp, connectionId: String, vmName: String) :
         this(vmName, { password -> openVncDisplay(app, connectionId, vmName, password) })
+
 
     private val _state = MutableStateFlow(VncUiState())
     val state = _state.asStateFlow()
@@ -71,9 +75,11 @@ class VncViewModel internal constructor(
         attempt?.cancel()
         attempt = viewModelScope.launch {
             _state.update { it.copy(status = "Opening tunnel…", error = null, needsPassword = false) }
+            AppLog.i(TAG, "starting VNC for \"$vmName\" (password given: ${password != null})")
             try {
                 val transport = openDisplay(password)
                 if (transport == null) {
+                    AppLog.i(TAG, "VNC of \"$vmName\" needs a password")
                     _state.update { it.copy(needsPassword = true, status = "Password required") }
                     return@launch
                 }
@@ -86,6 +92,7 @@ class VncViewModel internal constructor(
             } catch (e: CancellationException) {
                 throw e // replaced by a newer attempt, or the screen is gone: not a failure to show
             } catch (t: Throwable) {
+                AppLog.w(TAG, "VNC start for \"$vmName\" failed", t)
                 _state.update { it.copy(status = "Failed", error = ConnectionManager.friendly(t)) }
             }
         }
@@ -99,6 +106,7 @@ class VncViewModel internal constructor(
 
         override fun onConnected(width: Int, height: Int, name: String) {
             if (!current) return
+            AppLog.i(TAG, "VNC of \"$vmName\" connected (${width}x$height)")
             _state.update { it.copy(connected = true, status = "Connected", desktopName = name, width = width, height = height) }
         }
 
@@ -113,6 +121,7 @@ class VncViewModel internal constructor(
         override fun onDisconnected(error: Throwable?) {
             if (!current) return
             val auth = error is RfbClient.AuthException
+            if (error == null) AppLog.i(TAG, "VNC of \"$vmName\" disconnected") else AppLog.w(TAG, "VNC of \"$vmName\" disconnected", error)
             _state.update {
                 it.copy(
                     connected = false,
@@ -131,6 +140,7 @@ class VncViewModel internal constructor(
             draw(c)
         } catch (t: Throwable) {
             // Runs on a plain coroutine: an uncaught error here would take the whole app down.
+            AppLog.e(TAG, "rendering the VNC frame failed", t)
             pixels = null
             bitmaps.fill(null)
             c.close()
@@ -205,6 +215,7 @@ private suspend fun openVncDisplay(
         val listen = vnc.listen?.takeUnless { it == "0.0.0.0" || it == "::" || it.isBlank() } ?: "127.0.0.1"
         conn.ssh.openStream(listen, remote)
     }
+    AppLog.i(TAG, "VNC channel for \"$vmName\" open (${if (vnc.socket != null) "socket" else "tcp"})")
     return object : RfbClient.Transport {
         override val input = channel.input
         override val output = channel.output
