@@ -773,7 +773,7 @@ class VirshClient(
     suspend fun consoleCommand(name: String): String = virshCommand(listOf("console", "--force", domainArg(name)))
 
     suspend fun vncDisplay(name: String): String? =
-        runSuspendCatching { virsh("vncdisplay",domainArg(name)).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+        runSuspendCatching { virsh("vncdisplay", domainArg(name)).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
 
     suspend fun changeMedia(name: String, target: String, isoPath: String?) {
         val dom = domainArg(name)
@@ -785,7 +785,7 @@ class VirshClient(
 
     suspend fun snapshots(name: String): List<Snapshot> {
         val dom = domainArg(name)
-        val current = runSuspendCatching { virsh("snapshot-current","--name", dom).trim() }.getOrNull()
+        val current = runSuspendCatching { virsh("snapshot-current", "--name", dom).trim() }.getOrNull()
         val list = Parsers.parseSnapshotList(virshTable("snapshot-list", dom), current)
         val files = snapshotFiles(dom, list.map { it.name })
         return list.map { s -> s.copy(external = files[s.name]?.external == true) }
@@ -1039,7 +1039,7 @@ class VirshClient(
      */
     suspend fun hostDevices(type: String): List<HostDevice> {
         val cap = if (type == "usb") "usb_device" else "pci"
-        val listed = runSuspendCatching { virsh("nodedev-list","--cap", cap).lines().map { it.trim() }.filter { it.isNotEmpty() } }
+        val listed = runSuspendCatching { virsh("nodedev-list", "--cap", cap).lines().map { it.trim() }.filter { it.isNotEmpty() } }
         val names = listed.getOrDefault(emptyList())
         val xmls = if (names.isEmpty()) emptyList() else script(names.map { listOf("nodedev-dumpxml", it) })
         val fromLibvirt = names.zip(xmls).map { (name, xml) ->
@@ -1079,7 +1079,7 @@ class VirshClient(
     }.getOrDefault(DomainCapabilities.UNKNOWN)
 
     suspend fun cpuModels(arch: String): List<String> =
-        runSuspendCatching { virsh("cpu-models",arch).lines().map { it.trim() }.filter { it.isNotEmpty() } }.getOrDefault(emptyList())
+        runSuspendCatching { virsh("cpu-models", arch).lines().map { it.trim() }.filter { it.isNotEmpty() } }.getOrDefault(emptyList())
 
     /** All ISO images in active pools, used by the New VM wizard. */
     suspend fun isoImages(onPoolError: (Throwable) -> Unit = {}): List<StorageVolume> =

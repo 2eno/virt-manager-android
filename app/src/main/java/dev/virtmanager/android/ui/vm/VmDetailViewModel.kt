@@ -13,6 +13,7 @@ import dev.virtmanager.android.libvirt.Snapshot
 import dev.virtmanager.android.libvirt.Parsers
 import dev.virtmanager.android.libvirt.QemuAccess
 import dev.virtmanager.android.libvirt.VirshClient
+import dev.virtmanager.android.libvirt.runSuspendCatching
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -315,14 +316,14 @@ class VmDetailViewModel(
     }
 
     private fun diagnoseAccess(message: String?) = viewModelScope.launch {
-        val folders = runCatching { virsh().qemuAccessProblem(name) }.getOrNull()
+        val folders = runSuspendCatching { virsh().qemuAccessProblem(name) }.getOrNull()
         if (folders != null) {
             _state.update { it.copy(accessProblem = folders) }
             return@launch
         }
         // The folders are fine: look at the refused file itself (owner/mode, AppArmor).
         val path = QemuAccess.refusedPath(message) ?: return@launch
-        runCatching { virsh().qemuFileProblem(name, path) }.getOrNull()?.let { p -> _state.update { it.copy(fileProblem = p) } }
+        runSuspendCatching { virsh().qemuFileProblem(name, path) }.getOrNull()?.let { p -> _state.update { it.copy(fileProblem = p) } }
     }
 
     fun dismissFileProblem() = _state.update { it.copy(fileProblem = null) }

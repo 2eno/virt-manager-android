@@ -16,6 +16,7 @@ import dev.virtmanager.android.libvirt.StoragePool
 import dev.virtmanager.android.libvirt.StorageVolume
 import dev.virtmanager.android.libvirt.VirshClient
 import dev.virtmanager.android.libvirt.VirtualNetwork
+import dev.virtmanager.android.libvirt.runSuspendCatching
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -99,7 +100,7 @@ class HostViewModel(
     }
 
     private suspend fun loadDetails() {
-        runCatching { conn(automatic = true).hostDetails() }
+        runSuspendCatching { conn(automatic = true).hostDetails() }
             .onSuccess { d -> _state.update { it.copy(details = d) } }
     }
 
@@ -166,7 +167,7 @@ class HostViewModel(
         val due = inactive != checkedInactive || pollCount++ % 15 == 0
         if (!due) return
         checkedInactive = inactive
-        runCatching { conn(automatic = true).pendingSetups(inactive.toList()) }
+        runSuspendCatching { conn(automatic = true).pendingSetups(inactive.toList()) }
             .onSuccess { pending -> _state.update { it.copy(pendingSetup = pending) } }
     }
 
@@ -251,7 +252,7 @@ class HostViewModel(
     fun loadNetworks() = viewModelScope.launch {
         try {
             val v = conn(automatic = true)
-            val list = v.networks().map { n -> n to runCatching { v.networkDetails(n.name) }.getOrNull() }
+            val list = v.networks().map { n -> n to runSuspendCatching { v.networkDetails(n.name) }.getOrNull() }
             _state.update { it.copy(networks = list) }
         } catch (t: Throwable) {
             _state.update { it.copy(networks = it.networks ?: emptyList(), error = ConnectionManager.friendly(t)) }
