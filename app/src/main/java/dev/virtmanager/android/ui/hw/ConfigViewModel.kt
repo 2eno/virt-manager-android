@@ -1,14 +1,17 @@
 package dev.virtmanager.android.ui.hw
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import dev.virtmanager.android.VirtManagerApp
 import dev.virtmanager.android.data.ConnectionManager
 import dev.virtmanager.android.libvirt.DomainState
 import dev.virtmanager.android.libvirt.StoragePool
 import dev.virtmanager.android.libvirt.StorageVolume
 import dev.virtmanager.android.libvirt.VirshClient
 import dev.virtmanager.android.libvirt.VirtualNetwork
+import dev.virtmanager.android.libvirt.config.DeviceSettings
 import dev.virtmanager.android.libvirt.config.DomainCapabilities
 import dev.virtmanager.android.libvirt.config.DomainConfig
 import dev.virtmanager.android.libvirt.config.HostDevice
@@ -42,20 +45,40 @@ data class ConfigState(
     val running: Boolean get() = state.isActive
 }
 
+/** Which device, in which load of the configuration, an unsaved draft belongs to. */
+data class DraftKey(val index: Int, val version: Int)
+
 /**
  * Loads a VM's persistent configuration and saves edits to it, for the Hardware list and every
  * details page. Each save re-reads the current XML first, so concurrent changes made elsewhere
  * (virsh, virt-manager on a desktop) aren't overwritten with stale data.
  */
 class ConfigViewModel(
-    private val app: VirtManagerApp,
-    private val connectionId: String,
     private val name: String,
+    private val connect: suspend () -> VirshClient,
 ) : ViewModel() {
     private val _state = MutableStateFlow(ConfigState())
     val state = _state.asStateFlow()
 
-    private suspend fun virsh(): VirshClient = app.connections.connect(connectionId).virsh
+    // Unsaved input of the pages. Held here because it has to survive activity recreation, and not
+    // in saved instance state, which must not get VNC/SPICE passwords. It goes away with the page.
+    // A device draft of an earlier load is ignored, see [DraftKey].
+    var formDraft by mutableStateOf<Pair<DraftKey, DeviceSettings>?>(null)
+    var xmlDraft by mutableStateOf<Pair<DraftKey, String>?>(null)
+
+    // Add Hardware. [addType] is the label of the chosen type.
+    var addType by mutableStateOf<String?>(null)
+    var addDraft by mutableStateOf<DeviceSettings?>(null)
+    var createImage by mutableStateOf(true)
+    var sizeGiB by mutableStateOf("20")
+    var pool by mutableStateOf<String?>(null)
+
+    fun discardDeviceDrafts() {
+        formDraft = null
+        xmlDraft = null
+    }
+
+    private suspend fun virsh(): VirshClient = connect()
 
     init { reload() }
 
