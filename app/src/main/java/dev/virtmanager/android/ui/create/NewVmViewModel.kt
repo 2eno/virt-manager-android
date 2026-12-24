@@ -9,6 +9,7 @@ import dev.virtmanager.android.libvirt.NetworkSource
 import dev.virtmanager.android.libvirt.NewVmSpec
 import dev.virtmanager.android.libvirt.StoragePool
 import dev.virtmanager.android.libvirt.StorageVolume
+import dev.virtmanager.android.libvirt.VirshClient
 import dev.virtmanager.android.libvirt.VirtualNetwork
 import dev.virtmanager.android.libvirt.config.DomainCapabilities
 import dev.virtmanager.android.libvirt.OsFamily
@@ -46,14 +47,18 @@ data class NewVmEnv(
  */
 data class Created(val name: String, val customize: Boolean, val startError: String? = null)
 
-class NewVmViewModel(private val app: VirtManagerApp, private val connectionId: String) : ViewModel() {
+class NewVmViewModel(
+    app: VirtManagerApp,
+    connectionId: String,
+    private val connect: suspend () -> VirshClient = { app.connections.connect(connectionId).virsh },
+) : ViewModel() {
     private val _env = MutableStateFlow(NewVmEnv())
     val env = _env.asStateFlow()
 
     init {
         viewModelScope.launch {
             try {
-                val v = app.connections.connect(connectionId).virsh
+                val v = connect()
                 val details = v.hostDetails()
                 val pools = runCatching { v.pools() }.getOrDefault(emptyList())
                 val nets = runCatching { v.networks() }.getOrDefault(emptyList())
@@ -94,18 +99,22 @@ class NewVmViewModel(private val app: VirtManagerApp, private val connectionId: 
      * deleted again, so a retry starts from a clean slate. With [customize] the VM is only defined;
      * it is started later from its details page ("Begin installation").
      */
-    fun create(spec: NewVmSpec, diskGiB: Int?, pool: String?, start: Boolean, customize: Boolean) = viewModelScope.launch {
-        // Leaving the screen must not stop creation half-way (a disk without a VM, or a rollback
-        // that never runs), so the steps below finish even if this ViewModel is cleared.
-        withContext(NonCancellable) { createSteps(spec, diskGiB, pool, start, customize) }
+    fun create(spec: NewVmSpec, diskGiB: Int?, pool: String?, start: Boolean, customize: Boolean) {
+        // Set before launching: a second tap during a slow host call must not start a second creation.
+        if (_env.value.progress != null || _env.value.created != null) return
+        _env.update { it.copy(progress = "Preparing…", error = null) }
+        viewModelScope.launch {
+            // Leaving the screen must not stop creation half-way (a disk without a VM, or a rollback
+            // that never runs), so the steps below finish even if this ViewModel is cleared.
+            withContext(NonCancellable) { createSteps(spec, diskGiB, pool, start, customize) }
+        }
     }
 
     private suspend fun createSteps(spec: NewVmSpec, diskGiB: Int?, pool: String?, start: Boolean, customize: Boolean) {
-        _env.update { it.copy(error = null) }
         val v = try {
-            app.connections.connect(connectionId).virsh
+            connect()
         } catch (t: Throwable) {
-            _env.update { it.copy(error = ConnectionManager.friendly(t)) }
+            _env.update { it.copy(progress = null, error = ConnectionManager.friendly(t)) }
             return
         }
         var createdVolume: Pair<String, String>? = null
