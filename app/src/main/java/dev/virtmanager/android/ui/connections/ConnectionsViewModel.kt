@@ -5,7 +5,9 @@ import androidx.lifecycle.viewModelScope
 import dev.virtmanager.android.VirtManagerApp
 import dev.virtmanager.android.data.ConnectionManager
 import dev.virtmanager.android.data.ConnectionProfile
+import dev.virtmanager.android.data.StoredData
 import dev.virtmanager.android.data.ThemeMode
+import dev.virtmanager.android.data.UnreadableDataException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -15,8 +17,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class ConnectionsViewModel(private val app: VirtManagerApp) : ViewModel() {
+    /** Null until loaded, and while the saved connections can't be read (see [unreadable]). */
     val profiles: StateFlow<List<ConnectionProfile>?> =
         app.repository.connections.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+    val unreadable: StateFlow<Set<StoredData>> =
+        app.repository.unreadable.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
     val status = app.connections.status
     val themeMode = app.repository.themeMode.stateIn(viewModelScope, SharingStarted.Eagerly, ThemeMode.SYSTEM)
 
@@ -75,13 +80,22 @@ class ConnectionsViewModel(private val app: VirtManagerApp) : ViewModel() {
     fun delete(profile: ConnectionProfile) {
         app.connections.disconnect(profile.id)
         viewModelScope.launch {
-            app.repository.delete(profile.id)
-            // The trusted key belongs to host:port; another profile may still use it.
-            val others = profiles.value.orEmpty().filter { it.id != profile.id }
-            if (others.none { it.host == profile.host && it.port == profile.port }) {
-                app.repository.forgetHostKeys(profile.host, profile.port)
+            try {
+                app.repository.delete(profile.id)
+                // The trusted key belongs to host:port; another profile may still use it.
+                val others = profiles.value.orEmpty().filter { it.id != profile.id }
+                if (others.none { it.host == profile.host && it.port == profile.port }) {
+                    app.repository.forgetHostKeys(profile.host, profile.port)
+                }
+            } catch (e: UnreadableDataException) {
+                error.value = "${profile.name}: ${e.message}"
             }
         }
+    }
+
+    /** The user confirmed to start over with empty [data]; the unreadable value is kept as a backup. */
+    fun reset(data: StoredData) {
+        viewModelScope.launch { app.repository.reset(data) }
     }
 
     fun setTheme(mode: ThemeMode) {
