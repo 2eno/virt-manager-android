@@ -371,8 +371,11 @@ class VirshClient(
 
     /**
      * Removes the definition. Newer flags are dropped one step at a time for older libvirt, and
-     * after every failure we check whether the VM is actually gone (a later step can fail after
-     * the definition was removed).
+     * after any other failure we check whether the VM is actually gone (a later step can fail
+     * after the definition was removed).
+     *
+     * @throws VirshException with the error of `undefine` if it failed and the VM list doesn't
+     *   confirm that the VM is gone.
      */
     suspend fun undefine(name: String) {
         val flagSets = listOf(
@@ -387,13 +390,30 @@ class VirshClient(
         var lastError = "undefine failed"
         for (flags in flagSets) {
             val r = runner.run(virshCommand(listOf("undefine", dom) + flags), null)
-            if (r.ok || !isDefined(dom)) return
+            if (r.ok) return
             lastError = cleanError(r.stderr.ifBlank { r.stdout })
             val unsupported = lastError.contains("doesn't support option", true) || lastError.contains("unsupported flags", true) ||
                 lastError.contains("unknown option", true)
-            if (!unsupported) throw VirshException(lastError)
+            if (!unsupported) {
+                if (isConfirmedGone(dom)) return
+                throw VirshException(lastError)
+            }
         }
         throw VirshException(lastError)
+    }
+
+    /**
+     * Whether the VM list can be read and has no VM that [dom], an argument from [domainArg],
+     * could mean.
+     */
+    private suspend fun isConfirmedGone(dom: String): Boolean {
+        val domains = try {
+            domainList()
+        } catch (e: VirshException) {
+            return false
+        }
+        // libvirt before 7.0 pads the names in the list (see domainList).
+        return domains.none { it.uuid.equals(dom, ignoreCase = true) || it.name == dom || it.name.trimEnd() == dom }
     }
 
     suspend fun exists(name: String): Boolean {
