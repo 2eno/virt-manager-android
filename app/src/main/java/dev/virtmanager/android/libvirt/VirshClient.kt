@@ -307,9 +307,19 @@ class VirshClient(
      * metadata, NVRAM and TPM state), then delete each file in [deletePaths] through libvirt.
      * Files that libvirt doesn't manage, or that are in a stopped pool, are reported rather than
      * silently left behind.
+     *
+     * @throws VirshException if the VM can't be confirmed as off or gone; nothing is removed then.
      */
     suspend fun deleteDomain(name: String, deletePaths: List<String> = emptyList()): DeleteReport {
-        if (runCatching { domInfo(name).state.isActive }.getOrDefault(false)) runCatching { destroy(name) }
+        // undefine succeeds on a running VM too, and vol-delete would then remove disks in use.
+        if (!isOffOrGone(name)) {
+            try {
+                destroy(name)
+            } catch (e: VirshException) {
+                // It may have stopped by itself in the meantime.
+                if (!isOffOrGone(name)) throw e
+            }
+        }
         undefine(name)
         val deleted = mutableListOf<String>()
         val failed = mutableListOf<Pair<String, String>>()
@@ -333,6 +343,20 @@ class VirshClient(
         return DeleteReport(deleted, failed)
     }
 
+    /**
+     * Whether the host says that the VM [name] is shut off, or no longer lists it.
+     *
+     * @throws VirshException if neither can be told.
+     */
+    private suspend fun isOffOrGone(name: String): Boolean =
+        try {
+            domInfo(name).state == DomainState.SHUTOFF
+        } catch (e: VirshException) {
+            val gone = runCatching { domainList().named(name) == null }.getOrDefault(false)
+            if (!gone) throw e
+            true
+        }
+
     private suspend fun fileExists(path: String): Boolean =
         runner.run("test -e ${Shell.quote(path)}", null).ok
 
@@ -347,8 +371,11 @@ class VirshClient(
 
     /**
      * Removes the definition. Newer flags are dropped one step at a time for older libvirt, and
-     * after every failure we check whether the VM is actually gone (a later step can fail after
-     * the definition was removed).
+     * after any other failure we check whether the VM is actually gone (a later step can fail
+     * after the definition was removed).
+     *
+     * @throws VirshException with the error of `undefine` if it failed and the VM list doesn't
+     *   confirm that the VM is gone.
      */
     suspend fun undefine(name: String) {
         val flagSets = listOf(
@@ -363,13 +390,30 @@ class VirshClient(
         var lastError = "undefine failed"
         for (flags in flagSets) {
             val r = runner.run(virshCommand(listOf("undefine", dom) + flags), null)
-            if (r.ok || !isDefined(dom)) return
+            if (r.ok) return
             lastError = cleanError(r.stderr.ifBlank { r.stdout })
             val unsupported = lastError.contains("doesn't support option", true) || lastError.contains("unsupported flags", true) ||
                 lastError.contains("unknown option", true)
-            if (!unsupported) throw VirshException(lastError)
+            if (!unsupported) {
+                if (isConfirmedGone(dom)) return
+                throw VirshException(lastError)
+            }
         }
         throw VirshException(lastError)
+    }
+
+    /**
+     * Whether the VM list can be read and has no VM that [dom], an argument from [domainArg],
+     * could mean.
+     */
+    private suspend fun isConfirmedGone(dom: String): Boolean {
+        val domains = try {
+            domainList()
+        } catch (e: VirshException) {
+            return false
+        }
+        // libvirt before 7.0 pads the names in the list (see domainList).
+        return domains.none { it.uuid.equals(dom, ignoreCase = true) || it.name == dom || it.name.trimEnd() == dom }
     }
 
     suspend fun exists(name: String): Boolean {

@@ -8,6 +8,7 @@ import dev.virtmanager.android.data.DomainMetrics
 import dev.virtmanager.android.data.HostCpuTracker
 import dev.virtmanager.android.data.LiveConnection
 import dev.virtmanager.android.data.MetricsTracker
+import dev.virtmanager.android.data.UnreadableDataException
 import dev.virtmanager.android.libvirt.DomainStats
 import dev.virtmanager.android.libvirt.NetworkDetails
 import dev.virtmanager.android.libvirt.NodeMemStats
@@ -83,8 +84,12 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
 
     init {
         viewModelScope.launch {
-            app.repository.get(connectionId)?.let { p ->
-                _state.update { it.copy(title = p.name, uri = p.displayUri) }
+            try {
+                app.repository.get(connectionId)?.let { p ->
+                    _state.update { it.copy(title = p.name, uri = p.displayUri) }
+                }
+            } catch (_: UnreadableDataException) {
+                // Polling can't connect either and shows the error.
             }
             loadDetails()
         }

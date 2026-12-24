@@ -39,6 +39,7 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,6 +58,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.virtmanager.android.R
 import dev.virtmanager.android.data.ConnectionProfile
 import dev.virtmanager.android.data.ConnectionStatus
+import dev.virtmanager.android.data.StoredData
 import dev.virtmanager.android.data.ThemeMode
 import dev.virtmanager.android.ui.app
 import dev.virtmanager.android.ui.components.ConfirmDialog
@@ -76,11 +78,13 @@ fun ConnectionsScreen(
     val app = app()
     val vm: ConnectionsViewModel = viewModel { ConnectionsViewModel(app) }
     val profiles by vm.profiles.collectAsState()
+    val unreadable by vm.unreadable.collectAsState()
     val status by vm.status.collectAsState()
     val error by vm.error.collectAsState()
     val passwordFor by vm.passwordRequest.collectAsState()
     val theme by vm.themeMode.collectAsState()
     var deleting by remember { mutableStateOf<ConnectionProfile?>(null) }
+    var resetting by remember { mutableStateOf<StoredData?>(null) }
     var themeMenu by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { vm.opened.collect { onOpen(it) } }
@@ -112,15 +116,19 @@ fun ConnectionsScreen(
             )
         },
         floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = onAdd,
-                icon = { Icon(Icons.Filled.Add, null) },
-                text = { Text(stringResource(R.string.connections_add)) },
-            )
+            // Nothing can be saved next to connections that can't be read.
+            if (StoredData.CONNECTIONS !in unreadable) {
+                ExtendedFloatingActionButton(
+                    onClick = onAdd,
+                    icon = { Icon(Icons.Filled.Add, null) },
+                    text = { Text(stringResource(R.string.connections_add)) },
+                )
+            }
         },
     ) { padding ->
         Column(Modifier.padding(padding).fillMaxSize()) {
             ErrorBanner(error, onDismiss = { vm.error.value = null })
+            unreadable.forEach { data -> UnreadableBanner(data, onReset = { resetting = data }) }
             val list = profiles
             val missingJumpHost = stringResource(R.string.connections_missing_jump_host)
             when {
@@ -170,6 +178,37 @@ fun ConnectionsScreen(
             onConfirm = { vm.delete(p); deleting = null },
             onDismiss = { deleting = null },
         )
+    }
+    resetting?.let { data ->
+        val hosts = data == StoredData.KNOWN_HOSTS
+        ConfirmDialog(
+            title = stringResource(if (hosts) R.string.unreadable_hosts_reset_title else R.string.unreadable_connections_reset_title),
+            message = stringResource(if (hosts) R.string.unreadable_hosts_reset_message else R.string.unreadable_connections_reset_message),
+            confirmLabel = stringResource(R.string.unreadable_reset_confirm),
+            destructive = true,
+            onConfirm = { vm.reset(data); resetting = null },
+            onDismiss = { resetting = null },
+        )
+    }
+}
+
+/** Says that [data] can't be read. It can't be dismissed: only a reset gets the app working again. */
+@Composable
+private fun UnreadableBanner(data: StoredData, onReset: () -> Unit) {
+    val message = when (data) {
+        StoredData.CONNECTIONS -> R.string.unreadable_connections
+        StoredData.KNOWN_HOSTS -> R.string.unreadable_hosts
+    }
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer,
+        contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        shape = MaterialTheme.shapes.medium,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Row(Modifier.padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(stringResource(message), style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
+            TextButton(onClick = onReset) { Text(stringResource(R.string.unreadable_reset)) }
+        }
     }
 }
 

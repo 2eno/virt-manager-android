@@ -41,6 +41,14 @@
     <string name="connections_password_jump_host">Jump-Host %1$s: %2$s</string>
     <string name="connections_delete_title">Verbindung löschen?</string>
     <string name="connections_delete_message">„%1$s“ und die gespeicherten Zugangsdaten werden von diesem Gerät entfernt. Auf dem Host wird nichts geändert.</string>
+    <string name="unreadable_connections">Die gespeicherten Verbindungen sind nicht lesbar. Es wurde nichts gelöscht.</string>
+    <string name="unreadable_hosts">Die gespeicherten Host-Schlüssel sind nicht lesbar, daher kann kein Host geprüft werden. Verbindungen sind gesperrt, bis sie zurückgesetzt werden.</string>
+    <string name="unreadable_reset">Zurücksetzen…</string>
+    <string name="unreadable_reset_confirm">Zurücksetzen</string>
+    <string name="unreadable_connections_reset_title">Verbindungen zurücksetzen?</string>
+    <string name="unreadable_connections_reset_message">Die Liste der Verbindungen beginnt leer, und du musst sie neu hinzufügen. Die unlesbaren Daten bleiben als Sicherung auf diesem Gerät.</string>
+    <string name="unreadable_hosts_reset_title">Host-Schlüssel zurücksetzen?</string>
+    <string name="unreadable_hosts_reset_message">Jeder Host gilt wieder als unbekannt, und ein zwischenzeitlich geänderter Schlüssel wird nicht mehr gemeldet. Vergleiche jeden Fingerabdruck, bevor du ihm vertraust. Die unlesbaren Daten bleiben als Sicherung auf diesem Gerät.</string>
 
     <!-- Host screen (ui/host/HostScreen.kt) -->
     <string name="host_tab_machines">Maschinen</string>

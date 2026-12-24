@@ -61,7 +61,8 @@ argument is shell-quoted.
   keepalives; errors name the hop. Hosts without libvirt can be saved as "SSH only". Both settings sit under **Advanced** in the connection form.
 - **Security** – trust-on-first-use host key verification with fingerprint confirmation and a
   loud warning if a key changes; stored passwords/keys are encrypted with an AES-GCM key held
-  in the Android Keystore; backups of app data are disabled.
+  in the Android Keystore; backups of app data are disabled. Saved host keys that can't be read
+  block every connection until you confirm a reset, which keeps a copy of the unreadable data.
 - **Machines** – search, filter by state, per-VM CPU and memory sparklines, one-tap primary
   action plus a full action menu; confirmations for destructive actions; VMs whose
   customize-before-install setup isn't finished are marked "Setup not finished".
