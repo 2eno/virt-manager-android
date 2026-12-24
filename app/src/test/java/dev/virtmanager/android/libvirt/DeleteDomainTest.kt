@@ -45,13 +45,16 @@ class DeleteDomainTest {
 
     @Test fun undefineSucceedsWhenTheVmIsGoneDespiteAnError() = runBlocking {
         // e.g. the definition was removed but cleaning up NVRAM failed afterwards.
-        val host = FakeHost("undefine" to err("cannot delete nvram"), "domuuid" to err("Domain not found"))
+        val host = FakeHost("undefine" to err("cannot delete nvram"), "list --all" to ok("$dbUuid db\n"))
         VirshClient(host, "qemu:///system").undefine("web")
         assertEquals(1, host.commands.count { "undefine" in it })
     }
 
     @Test fun undefineReportsRealErrors() = runBlocking {
-        val host = FakeHost("undefine" to err("Requested operation is not valid: domain has snapshots"), "domuuid" to ok("1\n"))
+        val host = FakeHost(
+            "undefine" to err("Requested operation is not valid: domain has snapshots"),
+            "list --all" to ok("$webUuid web\n"),
+        )
         try {
             VirshClient(host, "qemu:///system").undefine("web")
             fail("expected an error")
@@ -60,12 +63,127 @@ class DeleteDomainTest {
         }
     }
 
+    /** A shut-off VM whose `undefine` fails; `domuuid` fails too, and `list` answers [list]. */
+    private fun undefineFails(list: ExecResult) = FakeHost(
+        "dominfo" to ok(shutOff),
+        "undefine" to err("cannot delete nvram"),
+        "domuuid" to lost,
+        "list --all" to list,
+        "vol-delete" to ok(),
+    )
+
+    private fun assertUndefineFailureKeepsTheDisks(host: FakeHost, name: String) = runBlocking {
+        try {
+            VirshClient(host, "qemu:///system").deleteDomain(name, listOf("/pool/web.qcow2"))
+            fail("expected an error")
+        } catch (e: VirshException) {
+            assertEquals("cannot delete nvram", e.message)
+        }
+        assertTrue("${host.commands}", host.commands.none { "vol-delete" in it })
+    }
+
+    @Test fun deleteKeepsTheDisksWhenTheVmCannotBeConfirmedGone() {
+        assertUndefineFailureKeepsTheDisks(undefineFails(lost), "web")
+    }
+
+    @Test fun deleteKeepsTheDisksWhenTheVmIsStillListed() {
+        assertUndefineFailureKeepsTheDisks(undefineFails(ok("$webUuid web\n")), "web")
+    }
+
+    @Test fun deleteKeepsTheDisksWhenTheVmIsStillListedUnderItsUuid() {
+        // A VM named "2" is passed to virsh as its UUID.
+        assertUndefineFailureKeepsTheDisks(undefineFails(ok("$webUuid 2\n")), "2")
+    }
+
+    @Test fun deleteContinuesWhenUndefineFailsButTheVmIsNoLongerListed() = runBlocking {
+        val host = undefineFails(ok("$dbUuid db\n"))
+        val report = VirshClient(host, "qemu:///system").deleteDomain("web", listOf("/pool/web.qcow2"))
+        assertEquals(listOf("/pool/web.qcow2"), report.deleted)
+    }
+
     @Test fun deleteForcesOffARunningVmFirst() = runBlocking {
         val host = FakeHost("dominfo" to ok("State: running\n"), "destroy" to ok(), "undefine" to ok())
         VirshClient(host, "qemu:///system").deleteDomain("web")
         val destroy = host.commands.indexOfFirst { "destroy web" in it }
         val undefine = host.commands.indexOfFirst { "undefine web" in it }
         assertTrue(destroy in 0 until undefine)
+    }
+
+    /** A running VM "web" whose `dominfo` answers are taken from [infos] in turn. */
+    private fun hostAnswering(vararg infos: ExecResult, destroy: ExecResult = ok(), list: ExecResult = ok("$webUuid web\n")) =
+        object : CommandRunner {
+            val commands = mutableListOf<String>()
+            private var asked = 0
+            override suspend fun run(command: String, stdin: String?): ExecResult {
+                commands += command
+                return when {
+                    "dominfo" in command -> infos[minOf(asked++, infos.lastIndex)]
+                    "destroy" in command -> destroy
+                    "list --all" in command -> list
+                    "undefine" in command || "vol-delete" in command -> ok()
+                    else -> err("unexpected command")
+                }
+            }
+        }
+
+    private val running = ok("State: running\n")
+    private val lost = err("failed to connect to the hypervisor")
+    private val notFound = err("failed to get domain 'web'")
+    private val destroyFailed = err("Failed to destroy domain 'web'")
+
+    private fun assertDeleteAborts(host: CommandRunner, commands: List<String>, message: String) = runBlocking {
+        try {
+            VirshClient(host, "qemu:///system").deleteDomain("web", listOf("/pool/web.qcow2"))
+            fail("expected an error")
+        } catch (e: VirshException) {
+            assertTrue(e.message, e.message!!.contains(message))
+        }
+        assertTrue("$commands", commands.none { "undefine" in it || "vol-delete" in it })
+    }
+
+    @Test fun deleteAbortsWhenTheStateCannotBeRead() {
+        val host = hostAnswering(lost)
+        assertDeleteAborts(host, host.commands, "failed to connect")
+    }
+
+    @Test fun deleteAbortsWhenNeitherStateNorVmListCanBeRead() {
+        val host = hostAnswering(lost, list = lost)
+        assertDeleteAborts(host, host.commands, "failed to connect")
+    }
+
+    @Test fun deleteAbortsWhenARunningVmCannotBeForcedOff() {
+        val host = hostAnswering(running, destroy = destroyFailed)
+        assertDeleteAborts(host, host.commands, "Failed to destroy")
+    }
+
+    @Test fun deleteAbortsWhenTheStateIsUnreadableAfterAFailedForceOff() {
+        val host = hostAnswering(running, lost, destroy = destroyFailed)
+        assertDeleteAborts(host, host.commands, "failed to connect")
+    }
+
+    @Test fun deleteAbortsWhenDominfoGivesNoStateAndForcingOffFails() {
+        val host = hostAnswering(ok("Name: web\n"), destroy = destroyFailed)
+        assertDeleteAborts(host, host.commands, "Failed to destroy")
+    }
+
+    @Test fun deleteContinuesWhenTheVmStoppedBeforeItWasForcedOff() = runBlocking {
+        val host = hostAnswering(running, ok(shutOff), destroy = err("Requested operation is not valid: domain is not running"))
+        val report = VirshClient(host, "qemu:///system").deleteDomain("web", listOf("/pool/web.qcow2"))
+        assertEquals(listOf("/pool/web.qcow2"), report.deleted)
+        assertTrue(host.commands.any { "undefine web" in it })
+    }
+
+    @Test fun deleteContinuesWhenTheVmVanishedBeforeItWasForcedOff() = runBlocking {
+        val host = hostAnswering(running, notFound, destroy = notFound, list = ok())
+        val report = VirshClient(host, "qemu:///system").deleteDomain("web", listOf("/pool/web.qcow2"))
+        assertEquals(listOf("/pool/web.qcow2"), report.deleted)
+    }
+
+    @Test fun deleteContinuesWhenTheVmIsAlreadyGone() = runBlocking {
+        val host = hostAnswering(notFound, list = ok())
+        val report = VirshClient(host, "qemu:///system").deleteDomain("web", listOf("/pool/web.qcow2"))
+        assertEquals(listOf("/pool/web.qcow2"), report.deleted)
+        assertTrue(host.commands.none { "destroy" in it })
     }
 
     @Test fun deleteReportsFilesItCouldNotRemove() = runBlocking {
@@ -109,6 +227,7 @@ class DeleteDomainTest {
         val host = FakeHost(
             "dumpxml --inactive --security-info web" to ok(web),
             "vol-path --pool fast data.qcow2" to ok("/fast/data.qcow2\n"),
+            "snapshot-list" to ok(),
             "list --all --uuid --name" to ok("$webUuid web\n$dbUuid db\n"),
             // The saved configuration, then the live XML (the same for a VM that is shut off).
             "dumpxml --inactive $dbUuid" to ok("$db\n__VMA_SEP__$db\n__VMA_SEP__"),
@@ -121,6 +240,34 @@ class DeleteDomainTest {
                 VirshClient.DiskCandidate("vdc", "/fast/data.qcow2", listOf("db")),
             ),
             c,
+        )
+    }
+
+    /** A VM with one disk and no other VMs, whose `snapshot-list` fails with [error]. */
+    private fun snapshotListFails(error: String) = FakeHost(
+        "dumpxml --inactive --security-info web" to ok(
+            "<domain type='kvm'><name>web</name><devices><disk type='file' device='disk'>" +
+                "<source file='/pool/web.qcow2'/><target dev='vda' bus='virtio'/></disk></devices></domain>",
+        ),
+        "snapshot-list" to err(error),
+        "list --all --uuid --name" to ok("$webUuid web\n"),
+    )
+
+    @Test fun candidatesFailWhenSnapshotsCannotBeListed() = runBlocking {
+        val host = snapshotListFails("Timed out during operation: cannot acquire state change lock")
+        try {
+            VirshClient(host, "qemu:///system").deletionCandidates("web")
+            fail("expected an error")
+        } catch (e: VirshException) {
+            assertTrue(e.message!!, e.message!!.contains("state change lock"))
+        }
+    }
+
+    @Test fun candidatesAreTheCurrentDisksWithoutSnapshotSupport() = runBlocking {
+        val host = snapshotListFails("this function is not supported by the connection driver: virDomainSnapshotNum")
+        assertEquals(
+            listOf(VirshClient.DiskCandidate("vda", "/pool/web.qcow2", emptyList())),
+            VirshClient(host, "qemu:///system").deletionCandidates("web"),
         )
     }
 

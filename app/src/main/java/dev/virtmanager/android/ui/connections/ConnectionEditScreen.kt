@@ -74,9 +74,11 @@ import dev.virtmanager.android.data.AuthMethod
 import dev.virtmanager.android.data.ConnectionProfile
 import dev.virtmanager.android.data.JumpChain
 import dev.virtmanager.android.data.SecretCipher
+import dev.virtmanager.android.data.UnreadableDataException
 import dev.virtmanager.android.ssh.PrivateKeyFile
 import dev.virtmanager.android.ssh.SshCrypto
 import dev.virtmanager.android.ui.app
+import dev.virtmanager.android.ui.components.ErrorBanner
 import dev.virtmanager.android.ui.theme.MonoStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -120,11 +122,18 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
     var jumpHostId by remember { mutableStateOf<String?>(null) }
     var advanced by remember { mutableStateOf(false) }
     var jumpMenu by remember { mutableStateOf(false) }
-    val profiles by app.repository.connections.collectAsState(initial = emptyList())
+    val savedProfiles by app.repository.connections.collectAsState(initial = null)
+    val profiles = savedProfiles.orEmpty()
+    var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(connectionId) {
         if (connectionId == null) return@LaunchedEffect
-        val p = app.repository.get(connectionId) ?: return@LaunchedEffect
+        val p = try {
+            app.repository.get(connectionId)
+        } catch (e: UnreadableDataException) {
+            error = e.message
+            null
+        } ?: return@LaunchedEffect
         original = p
         name = p.name; host = p.host; port = p.port.toString(); username = p.username
         uri = p.libvirtUri; auth = p.authMethod; sudo = p.useSudo; compression = p.compression
@@ -181,7 +190,12 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                 )
             }
             original?.let { app.connections.disconnect(it.id) }
-            app.repository.upsert(profile)
+            try {
+                app.repository.upsert(profile)
+            } catch (e: UnreadableDataException) {
+                error = e.message
+                return@launch
+            }
             onDone()
         }
     }
@@ -203,6 +217,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            ErrorBanner(error, onDismiss = { error = null })
             if (!sshOnly) Text("Hypervisor", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
             if (!sshOnly) ExposedDropdownMenuBox(expanded = uriMenu, onExpandedChange = { uriMenu = it }) {
                 OutlinedTextField(

@@ -34,6 +34,8 @@ data class VmUiState(
     val snapshots: List<Snapshot>? = null,
     val busy: Boolean = false,
     val error: String? = null,
+    /** The last poll failed: offer to try again. */
+    val canRetry: Boolean = false,
     val message: String? = null,
     val deleted: Boolean = false,
     /** Disk images offered by the delete dialog; null while loading. */
@@ -70,7 +72,12 @@ class VmDetailViewModel(
     private var pollJob: Job? = null
     private val name get() = _state.value.name
 
-    private suspend fun virsh(): VirshClient = app.connections.connect(connectionId).virsh
+    /** Whether the last poll failed, so that its error goes away when polling works again. */
+    private var pollFailed = false
+
+    /** [automatic] is true for what the user did not ask for, see [ConnectionManager.connect]. */
+    private suspend fun virsh(automatic: Boolean = false): VirshClient =
+        app.connections.connect(connectionId, automatic = automatic).virsh
 
     init {
         reloadDefinition()
@@ -97,22 +104,39 @@ class VmDetailViewModel(
         pollJob = null
     }
 
-    private suspend fun poll(withInfo: Boolean) {
+    private suspend fun poll(withInfo: Boolean, automatic: Boolean = true) {
         try {
-            val v = virsh()
+            val v = virsh(automatic)
             val stats = v.domStats(name)
             val metrics = stats?.let { tracker.update(listOf(it), System.nanoTime())[name] } ?: DomainMetrics()
             val previousState = _state.value.stats?.state
             val info = if (withInfo || previousState != stats?.state) v.domInfo(name) else _state.value.info
-            _state.update { it.copy(stats = stats, metrics = metrics, info = info) }
+            val recovered = pollFailed
+            pollFailed = false
+            _state.update {
+                it.copy(
+                    stats = stats,
+                    metrics = metrics,
+                    info = info,
+                    canRetry = false,
+                    // Clear only a polling error; an action's error stays until dismissed.
+                    error = if (recovered) null else it.error,
+                )
+            }
             // Live XML changes when a VM starts (VNC port, interface targets) — refresh it.
-            if (previousState != null && stats != null && previousState != stats.state) reloadDefinition()
+            // After a failure, also load what couldn't be loaded meanwhile.
+            if (recovered || previousState != null && stats != null && previousState != stats.state) reloadDefinition()
+            if (recovered && _state.value.snapshots != null) loadSnapshots()
         } catch (e: CancellationException) {
             throw e // polling stopped mid-call: not an error to show
         } catch (t: Throwable) {
-            _state.update { it.copy(error = ConnectionManager.friendly(t)) }
+            pollFailed = true
+            _state.update { it.copy(error = ConnectionManager.friendly(t), canRetry = true) }
         }
     }
+
+    /** The user's retry: connects even after a failure. */
+    fun retry() = viewModelScope.launch { poll(withInfo = true, automatic = false) }
 
     // Reloads can overlap (start, after an action, state change): only the newest one counts.
     private var definitionRequest = 0
@@ -120,7 +144,7 @@ class VmDetailViewModel(
     fun reloadDefinition() = viewModelScope.launch {
         val mine = ++definitionRequest
         try {
-            val xml = virsh().dumpXml(name)
+            val xml = virsh(automatic = true).dumpXml(name)
             val def = Parsers.parseDomainXml(xml)
             if (mine == definitionRequest) _state.update { it.copy(xml = xml, definition = def, customizing = def.setupPending) }
         } catch (e: CancellationException) {
@@ -192,7 +216,7 @@ class VmDetailViewModel(
 
     fun loadSnapshots() = viewModelScope.launch {
         try {
-            val snaps = virsh().snapshots(name)
+            val snaps = virsh(automatic = true).snapshots(name)
             _state.update { it.copy(snapshots = snaps) }
         } catch (t: Throwable) {
             _state.update { it.copy(snapshots = it.snapshots ?: emptyList(), error = ConnectionManager.friendly(t)) }
@@ -222,7 +246,9 @@ class VmDetailViewModel(
                 "Snapshot \"$snap\" holds the disks only: the memory of a VM with passed-through PCI devices can't be saved"
         }
     }
-    fun revertSnapshot(snap: String) = snapshotOp("Reverted to \"$snap\"") { revertSnapshot(name, snap); null }
+    fun revertSnapshot(snap: String) = snapshotOp("Reverted to \"$snap\"") {
+        revertSnapshot(name, snap)?.let { "Reverted to \"$snap\", but the CD-ROM settings could not be repaired: $it" }
+    }
     fun deleteSnapshot(snap: String) = viewModelScope.launch {
         _state.update { it.copy(busy = true) }
         try {
