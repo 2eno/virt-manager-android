@@ -114,7 +114,7 @@ class ConnectionManager(private val repository: ConnectionRepository) {
      */
     private suspend fun open(id: String, passwordOf: (String) -> String?): LiveConnection {
         val profile = repository.get(id) ?: error("Unknown connection")
-        val all = repository.connections.first()
+        val all = repository.connections.first().orEmpty()
         val chain = JumpChain.resolve(profile) { jumpId -> all.firstOrNull { it.id == jumpId } }
         val caller = currentCoroutineContext()[Job]
         val hops = chain.mapIndexed { i, p ->
@@ -168,6 +168,8 @@ class ConnectionManager(private val repository: ConnectionRepository) {
                 return "${if (t.isJump) "Jump host" else "Host"} ${t.hop.name} ($target): ${friendly(t.cause ?: t)}"
             }
             generateSequence(t) { it.cause }.filterIsInstance<TunnelOpenException>().firstOrNull()?.let { return it.message ?: "Jump host tunnel failed" }
+            // JSch wraps what the known hosts throw.
+            generateSequence(t) { it.cause }.filterIsInstance<UnreadableDataException>().firstOrNull()?.let { return it.message.orEmpty() }
             val msg = t.message ?: t.javaClass.simpleName
             return when {
                 isAuthFailure(msg) -> "Authentication failed"

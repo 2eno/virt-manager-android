@@ -49,7 +49,8 @@ fun interface HostKeyVerifier {
  * Stores trusted host keys. Implemented on top of the app's private storage; see [KnownHostsStore].
  */
 interface KnownHosts {
-    fun lookup(hostId: String): Pair<String, String>?   // keyType to base64 key
+    /** keyType to base64 key, or null if [hostId] is unknown. Must throw if the stored keys can't be read. */
+    fun lookup(hostId: String): Pair<String, String>?
     fun save(hostId: String, keyType: String, key: String)
 }
 
