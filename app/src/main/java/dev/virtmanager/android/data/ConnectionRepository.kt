@@ -14,7 +14,7 @@ import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
-private val Context.dataStore by preferencesDataStore(name = "virt_manager")
+internal val Context.dataStore by preferencesDataStore(name = "virt_manager")
 
 class ConnectionRepository(private val context: Context) : KnownHosts {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -25,8 +25,15 @@ class ConnectionRepository(private val context: Context) : KnownHosts {
     private val listSerializer = ListSerializer(ConnectionProfile.serializer())
     private val hostsSerializer = MapSerializer(String.serializer(), String.serializer())
 
+    // Unreadable stored JSON counts as empty, so a damaged entry never crashes a write.
+    private fun decodeProfiles(raw: String?): List<ConnectionProfile> =
+        raw?.let { runCatching { json.decodeFromString(listSerializer, it) }.getOrNull() } ?: emptyList()
+
+    private fun decodeHosts(raw: String?): Map<String, String> =
+        raw?.let { runCatching { json.decodeFromString(hostsSerializer, it) }.getOrNull() } ?: emptyMap()
+
     val connections: Flow<List<ConnectionProfile>> = context.dataStore.data.map { prefs ->
-        prefs[profilesKey]?.let { runCatching { json.decodeFromString(listSerializer, it) }.getOrNull() } ?: emptyList()
+        decodeProfiles(prefs[profilesKey])
     }
 
     val themeMode: Flow<ThemeMode> = context.dataStore.data.map { prefs ->
@@ -41,7 +48,7 @@ class ConnectionRepository(private val context: Context) : KnownHosts {
 
     suspend fun upsert(profile: ConnectionProfile) {
         context.dataStore.edit { prefs ->
-            val current = prefs[profilesKey]?.let { json.decodeFromString(listSerializer, it) } ?: emptyList()
+            val current = decodeProfiles(prefs[profilesKey])
             val updated = if (current.any { it.id == profile.id }) current.map { if (it.id == profile.id) profile else it }
             else current + profile
             prefs[profilesKey] = json.encodeToString(listSerializer, updated)
@@ -50,7 +57,7 @@ class ConnectionRepository(private val context: Context) : KnownHosts {
 
     suspend fun delete(id: String) {
         context.dataStore.edit { prefs ->
-            val current = prefs[profilesKey]?.let { json.decodeFromString(listSerializer, it) } ?: emptyList()
+            val current = decodeProfiles(prefs[profilesKey])
             prefs[profilesKey] = json.encodeToString(listSerializer, current.filterNot { it.id == id })
         }
     }
@@ -58,9 +65,7 @@ class ConnectionRepository(private val context: Context) : KnownHosts {
     // --- Known hosts (called from JSch on an IO thread, so blocking is fine) ---------------
 
     private fun hosts(): Map<String, String> = runBlocking {
-        context.dataStore.data.first()[knownHostsKey]?.let {
-            runCatching { json.decodeFromString(hostsSerializer, it) }.getOrNull()
-        } ?: emptyMap()
+        decodeHosts(context.dataStore.data.first()[knownHostsKey])
     }
 
     override fun lookup(hostId: String): Pair<String, String>? =
@@ -69,7 +74,7 @@ class ConnectionRepository(private val context: Context) : KnownHosts {
     override fun save(hostId: String, keyType: String, key: String) {
         runBlocking {
             context.dataStore.edit { prefs ->
-                val map = prefs[knownHostsKey]?.let { json.decodeFromString(hostsSerializer, it) } ?: emptyMap()
+                val map = decodeHosts(prefs[knownHostsKey])
                 prefs[knownHostsKey] = json.encodeToString(hostsSerializer, map + (hostId to "$keyType $key"))
             }
         }
@@ -77,7 +82,7 @@ class ConnectionRepository(private val context: Context) : KnownHosts {
 
     suspend fun forgetHostKeys(host: String, port: Int) {
         context.dataStore.edit { prefs ->
-            val map = prefs[knownHostsKey]?.let { json.decodeFromString(hostsSerializer, it) } ?: emptyMap()
+            val map = decodeHosts(prefs[knownHostsKey])
             prefs[knownHostsKey] = json.encodeToString(hostsSerializer, map - "[$host]:$port")
         }
     }
