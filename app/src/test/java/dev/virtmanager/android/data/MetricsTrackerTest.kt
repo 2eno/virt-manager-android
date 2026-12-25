@@ -72,69 +72,59 @@ class MetricsTrackerTest {
         assertTrue(h.history.isNotEmpty())
     }
 
-    @Test fun peaksArePerDomainAndDecayOncePerPoll() {
-        // Verify that one busy VM does not affect the scaling of another VM's sparklines,
-        // and that adding more domains does not change existing VM metrics.
+    /** A VM whose disk and net counters both stand at [bytes]. */
+    private fun vm(name: String, bytes: Long) = stats(0, rx = bytes, rd = bytes).copy(name = name)
+
+    @Test fun historyIsScaledToTheDomainsOwnPeak() {
+        val alone = MetricsTracker()
+        val shared = MetricsTracker()
+        fun poll(sec: Long, quietBytes: Long, busyBytes: Long): Pair<DomainMetrics, DomainMetrics> {
+            val a = alone.update(listOf(vm("quiet", quietBytes)), sec * 1_000_000_000)
+            val s = shared.update(listOf(vm("quiet", quietBytes), vm("busy", busyBytes)), sec * 1_000_000_000)
+            return a.getValue("quiet") to s.getValue("quiet")
+        }
+        poll(0, quietBytes = 0, busyBytes = 0)
+        poll(1, quietBytes = 1_000, busyBytes = 10_000_000)
+        // The quiet VM now does half of its own earlier rate.
+        val (a, s) = poll(2, quietBytes = 1_500, busyBytes = 20_000_000)
+
+        val expected = 500 / (1_000 * 0.995)
+        assertEquals(expected, s.diskHistory.last().toDouble(), 0.001)
+        assertEquals(expected, s.netHistory.last().toDouble(), 0.001)
+        assertEquals(a.diskHistory.last(), s.diskHistory.last())
+        assertEquals(a.netHistory.last(), s.netHistory.last())
+    }
+
+    @Test fun peaksDecayOncePerPoll() {
         val t = MetricsTracker()
-        val now = 1_000_000_000L
+        var bytes = 0L
+        var sec = 0L
+        fun poll(rate: Long): Map<String, DomainMetrics> {
+            bytes += rate
+            return t.update(listOf(vm("a", bytes), vm("b", bytes)), sec++ * 1_000_000_000)
+        }
+        poll(0)
+        poll(10_000_000)
+        repeat(99) { poll(1_000_000) }
+        val m = poll(1_000_000)
 
-        // --- Poll 1: baseline (counters at zero for both) ---
-        val busy = stats(0L, rx = 0, rd = 0).copy(name = "busy")
-        val quiet = stats(0L, rx = 0, rd = 0).copy(name = "quiet")
-        val m1 = t.update(listOf(busy, quiet), now)
+        // 100 polls after the burst, however many VMs are running.
+        val expected = 1_000_000 / (10_000_000 * Math.pow(0.995, 100.0))
+        for (name in listOf("a", "b")) {
+            assertEquals(expected, m.getValue(name).diskHistory.last().toDouble(), 0.001)
+            assertEquals(expected, m.getValue(name).netHistory.last().toDouble(), 0.001)
+        }
+    }
 
-        // First poll is a baseline — histories are empty by design (same as firstSampleAfterStart).
-        assertEquals(0, m1["busy"]!!.diskHistory.size)
-        assertEquals(0, m1["quiet"]!!.diskHistory.size)
+    @Test fun removedDomainsLoseTheirPeaks() {
+        val t = MetricsTracker()
+        t.update(listOf(vm("vm", 0)), 0)
+        t.update(listOf(vm("vm", 10_000_000)), 1_000_000_000)
+        t.update(emptyList(), 2_000_000_000)
+        t.update(listOf(vm("vm", 0)), 3_000_000_000)
+        val m = t.update(listOf(vm("vm", 1_000)), 4_000_000_000).getValue("vm")
 
-        // --- Poll 2: first real measurements (counters increase since baseline) ---
-        val m2 = t.update(
-            listOf(stats(1_000_000_000L, rx = 5_000_000, rd = 10_000_000).copy(name = "busy"),
-                   stats(1_000L, rx = 100, rd = 100).copy(name = "quiet")),
-            now + 1_000_000_000L,
-        )
-
-        val busyM = m2["busy"]!!
-        val quietM = m2["quiet"]!!
-
-        // Busy domain: diskIO = 10000 + 0 = 10000 B/s, netIO = 5000 + 0 = 5000 B/s.
-        // Peak = max(oldPeak*0.995, diskIO, netIO, 1.0) = 10000.
-        // Normalised disk = 10000/10000 = 1.0.
-        assertEquals(1.0, busyM.diskHistory[0].toDouble(), 0.01)
-        // Normalised net = 5000/5000 = 1.0 (peakNet is separate from peakDisk).
-        assertEquals(1.0, busyM.netHistory[0].toDouble(), 0.01)
-
-        // Quiet domain: diskIO = 100, netIO = 100, peak = 100.
-        // Normalised disk = 100/100 = 1.0.
-        assertEquals(1.0, quietM.diskHistory[0].toDouble(), 0.01)
-
-        // --- Poll 3: both domains still present — verify peak decay (no new I/O) ---
-        val m3 = t.update(
-            listOf(stats(1_000_000_000L, rx = 5_000_000, rd = 10_000_000).copy(name = "busy"),
-                   stats(1_000L, rx = 100, rd = 100).copy(name = "quiet")),
-            now + 2_000_000_000L,
-        )
-        val busy3 = m3["busy"]!!
-        val quiet3 = m3["quiet"]!!
-
-        // Busy peak decays: 10000 * 0.995 = 9950.
-        // No new I/O => diskIO=0 => ratio = 0/9950 = 0.0.
-        // (The old assertion of 0.995 was wrong: the sparkline stores diskIO/peak,
-        //  not the decayed peak itself.)
-        assertEquals(0.0, busy3.diskHistory.last().toDouble(), 0.01)
-
-        // Quiet peak decays: 100 * 0.995 = 99.5 => clamped to 99.5.
-        // ratio = 0/99.5 = 0.0.
-        assertEquals(0.0, quiet3.diskHistory.last().toDouble(), 0.01)
-
-        // --- Poll 4: add extra domain — existing VMs' metrics must not change ---
-        val m4 = t.update(
-            listOf(stats(1_000_000_000L, rx = 5_000_000, rd = 10_000_000).copy(name = "busy"),
-                   stats(1_000L, rx = 100, rd = 100).copy(name = "quiet"),
-                   stats(0L, rx = 8_000_000, rd = 20_000_000).copy(name = "extra")),
-            now + 3_000_000_000L,
-        )
-        assertEquals(busy3.diskHistory[0].toDouble(), m4["busy"]!!.diskHistory[0].toDouble(), 0.01)
-        assertEquals(quiet3.diskHistory[0].toDouble(), m4["quiet"]!!.diskHistory[0].toDouble(), 0.01)
+        assertEquals(1.0, m.diskHistory.last().toDouble(), 0.001)
+        assertEquals(1.0, m.netHistory.last().toDouble(), 0.001)
     }
 }
