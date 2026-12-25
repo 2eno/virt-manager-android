@@ -1,14 +1,12 @@
 package dev.virtmanager.android.vnc
 
-import android.view.KeyCharacterMap
 import android.view.KeyEvent
-import android.os.Build
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows
 
+/** [Keysyms.textOf] is covered by [KeyEventTextTest]. */
 @RunWith(RobolectricTestRunner::class)
 class KeysymsTest {
 

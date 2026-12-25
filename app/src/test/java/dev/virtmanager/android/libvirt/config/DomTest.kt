@@ -3,7 +3,7 @@ package dev.virtmanager.android.libvirt.config
 import org.junit.Assert.*
 import org.junit.Test
 import org.w3c.dom.Document
-import org.w3c.dom.Element
+import org.xml.sax.SAXParseException
 
 class DomTest {
 
@@ -22,11 +22,11 @@ class DomTest {
         assertThrows(Exception::class.java) { Dom.parse("") }
     }
 
+    /** The JVM's parser honours disallow-doctype-decl; for Android's see [DomAndroidParserTest]. */
     @Test fun parseRejectsDoctype() {
-        val bad = """<?xml version="1.0"?><!DOCTYPE foo SYSTEM "evil.dtd"><root/>"""
-        // DocumentBuilderFactory is configured with disallow-doctype-decl;
-        // it may throw or silently skip — just ensure no crash / no entity expansion.
-        try { Dom.parse(bad) } catch (_: Throwable) { /* expected: either rejected or accepted safely */ }
+        // Well-formed and without external references, so only the DOCTYPE itself can be the cause.
+        val e = assertThrows(SAXParseException::class.java) { Dom.parse("<!DOCTYPE root><root/>") }
+        assertTrue(e.message, e.message!!.contains("DOCTYPE"))
     }
 
     @Test fun serializeOmitsDeclaration() {

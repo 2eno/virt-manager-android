@@ -26,7 +26,7 @@ class NewVmSpecTest {
         assertEquals(1024L, b.memoryMiB)
         assertEquals(Firmware.UEFI, b.firmware)
         assertTrue(b.tpm)
-        assertEquals(a.uuid, b.uuid) // uuid is NOT copied
+        assertEquals(a.uuid, b.uuid) // a copy keeps the uuid
         assertEquals(a.arch, b.arch) // untouched fields preserved
     }
 
