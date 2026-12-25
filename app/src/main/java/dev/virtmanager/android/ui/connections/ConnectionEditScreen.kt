@@ -1,7 +1,5 @@
 package dev.virtmanager.android.ui.connections
 
-import androidx.compose.ui.platform.LocalClipboard
-import dev.virtmanager.android.ui.components.textClip
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -63,6 +61,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.input.KeyboardType
@@ -77,6 +76,7 @@ import dev.virtmanager.android.data.UnreadableDataException
 import dev.virtmanager.android.ssh.SshCrypto
 import dev.virtmanager.android.ui.app
 import dev.virtmanager.android.ui.components.ErrorBanner
+import dev.virtmanager.android.ui.components.textClip
 import dev.virtmanager.android.ui.theme.MonoStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
