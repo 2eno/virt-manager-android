@@ -9,11 +9,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.OutputStream
 
 data class SerialUiState(
     val lines: List<String> = emptyList(),
@@ -33,6 +35,7 @@ class SerialViewModel(
     private val _state = MutableStateFlow(SerialUiState())
     val state = _state.asStateFlow()
     @Volatile private var pty: SshSession.PtyChannel? = null
+    @Volatile private var writer: SerialWriter? = null
     private var connection: Job? = null
     private val terminal = LineTerminal()
 
@@ -50,10 +53,19 @@ class SerialViewModel(
         try {
             val channel = openPty()
             pty = channel
+            val input = SerialWriter(channel.output)
             try {
                 // onCleared may have run before it could see the channel.
                 ensureActive()
                 _state.update { it.copy(connected = true, error = null) }
+                launch {
+                    input.run { e ->
+                        _state.update { it.copy(error = ConnectionManager.friendly(e)) }
+                        // No more input gets through: end the read loop too, so the user can reconnect.
+                        runCatching { channel.close() }
+                    }
+                }
+                writer = input
                 // A Reader decodes UTF-8 sequences that straddle read boundaries correctly.
                 val reader = channel.input.reader(Charsets.UTF_8)
                 val buf = CharArray(8192)
@@ -74,6 +86,7 @@ class SerialViewModel(
                 _state.update { it.copy(lines = synchronized(terminal) { terminal.snapshot() }) }
                 _state.update { it.copy(connected = false) }
             } finally {
+                input.close()
                 channel.close()
             }
         } catch (t: Throwable) {
@@ -84,10 +97,7 @@ class SerialViewModel(
     fun send(text: String) = write(text.toByteArray(Charsets.UTF_8))
 
     fun write(bytes: ByteArray) {
-        val p = pty ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { p.output.write(bytes); p.output.flush() }
-        }
+        writer?.write(bytes)
     }
 
     fun clear() {
@@ -105,6 +115,36 @@ class SerialViewModel(
         /** Outlives the view models, whose own scope is already cancelled in onCleared. */
         val closing = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     }
+}
+
+/**
+ * Writes console input to [output] in the order of the [write] calls. [run] is the only place that
+ * touches the stream and must be started once, so chunks can neither overtake nor interleave.
+ */
+class SerialWriter(private val output: OutputStream) {
+    private val queue = Channel<ByteArray>(Channel.UNLIMITED)
+
+    /** Queues [bytes] without blocking; dropped once the writer is closed. */
+    fun write(bytes: ByteArray) {
+        queue.trySend(bytes)
+    }
+
+    /** Writes queued input until [close]. The first failure closes the writer and goes to [onError]. */
+    suspend fun run(onError: (Exception) -> Unit) {
+        for (bytes in queue) {
+            try {
+                output.write(bytes)
+                output.flush()
+            } catch (e: Exception) {
+                close()
+                onError(e)
+                return
+            }
+        }
+    }
+
+    /** Drops input that is still queued and ends [run]; does not close [output]. */
+    fun close() = queue.cancel()
 }
 
 /**
