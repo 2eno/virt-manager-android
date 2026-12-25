@@ -386,21 +386,8 @@ fun AddHardwareScreen(connectionId: String, vmName: String, onBack: () -> Unit) 
                 navigationIcon = { IconButton(onClick = { if (type != null) { vm.addType = null; draft = null } else onBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
                     if (d != null) TextButton(onClick = {
-                        val cfg = state.config ?: return@TextButton
                         if (newDisk) {
-                            var created: Pair<String, String>? = null
-                            var path = ""
-                            vm.apply(
-                                "Storage added",
-                                before = {
-                                    val p = pool!!
-                                    val format = (d as DiskSettings).format ?: "qcow2"
-                                    val volName = uniqueVolumeName(p, "${cfg.name}." + if (format == "qcow2") "qcow2" else "img")
-                                    path = createVolume(p, volName, sizeGiB.toInt(), format)
-                                    created = p to volName
-                                },
-                                rollback = { created?.let { (p, v) -> deleteVolume(p, v) } },
-                            ) { addDevice((d as DiskSettings).copy(source = path).toXml(this)) }
+                            vm.addNewDisk(d as DiskSettings, pool!!, sizeGiB.toInt())
                         } else {
                             vm.apply("${type!!.label} added") { addDevice(d.toXml(this)) }
                         }
