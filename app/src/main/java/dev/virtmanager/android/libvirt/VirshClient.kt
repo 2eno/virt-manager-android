@@ -327,17 +327,24 @@ class VirshClient(
         for (path in deletePaths.distinct()) {
             var r = runner.run(virshCommand(listOf("vol-delete", path)), null)
             // Snapshot overlays and memory files aren't pool volumes until the pool is refreshed.
-            if (!r.ok && !refreshed && fileExists(path)) {
+            if (!r.ok && !refreshed && fileState(path) != FileState.Missing) {
                 refreshed = true
                 refreshActivePools()
                 r = runner.run(virshCommand(listOf("vol-delete", path)), null)
             }
-            when {
-                r.ok -> deleted += path
-                !fileExists(path) -> Unit // already gone
-                else -> failed += path to cleanError(r.stderr).let { err ->
-                    if (err.contains("no storage vol", true) || err.contains("not found", true)) "not in an active storage pool" else err
-                }
+            if (r.ok) {
+                deleted += path
+                continue
+            }
+            val state = fileState(path)
+            if (state == FileState.Missing) continue // already gone
+            val reason = cleanError(r.stderr).let { err ->
+                if (err.contains("no storage vol", true) || err.contains("not found", true)) "not in an active storage pool" else err
+            }
+            failed += path to if (state is FileState.Unknown) {
+                "$reason\nCouldn't check whether the file still exists: ${state.reason}"
+            } else {
+                reason
             }
         }
         return DeleteReport(deleted, failed)
@@ -357,8 +364,24 @@ class VirshClient(
             true
         }
 
-    private suspend fun fileExists(path: String): Boolean =
-        runner.run("test -e ${Shell.quote(path)}", null).ok
+    /** Whether a file is on the host, as far as the SSH user can tell. */
+    private sealed interface FileState {
+        data object Exists : FileState
+        data object Missing : FileState
+        data class Unknown(val reason: String) : FileState
+    }
+
+    /**
+     * Only "No such file or directory" means missing: the check also fails when the SSH user may
+     * not enter a parent folder, while libvirt and QEMU can still use the file.
+     */
+    private suspend fun fileState(path: String): FileState {
+        val r = runner.run("LC_ALL=C stat -L -- ${Shell.quote(path)}", null)
+        if (r.ok) return FileState.Exists
+        val error = r.stderr.trim()
+        return if (error.endsWith("No such file or directory")) FileState.Missing
+        else FileState.Unknown(error.ifEmpty { "stat failed with exit code ${r.exitCode}" })
+    }
 
     /**
      * Rescans the running storage pools, so that files made outside libvirt become volumes.

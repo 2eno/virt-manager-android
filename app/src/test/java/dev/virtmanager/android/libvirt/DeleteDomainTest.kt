@@ -192,13 +192,37 @@ class DeleteDomainTest {
             "undefine" to ok(),
             "vol-delete /pool/web.qcow2" to ok(),
             "vol-delete /srv/vm/data.img" to err("failed to get vol '/srv/vm/data.img'\nStorage volume not found: no storage vol with matching path"),
-            "test -e /srv/vm/data.img" to ok(),
+            "stat -L -- /srv/vm/data.img" to ok(),
             "vol-delete /gone.qcow2" to err("Storage volume not found"),
-            "test -e /gone.qcow2" to err("x"),
+            "stat -L -- /gone.qcow2" to ExecResult(1, "", "stat: cannot statx '/gone.qcow2': No such file or directory\n"),
         )
         val report = VirshClient(host, "qemu:///system").deleteDomain("web", listOf("/pool/web.qcow2", "/srv/vm/data.img", "/gone.qcow2"))
         assertEquals(listOf("/pool/web.qcow2"), report.deleted)
         assertEquals(listOf("/srv/vm/data.img" to "not in an active storage pool"), report.notDeleted)
+    }
+
+    @Test fun deleteReportsFilesWhoseExistenceCannotBeChecked() = runBlocking {
+        // e.g. a disk outside any pool in a home folder the SSH user may not enter.
+        val path = "/home/other/disk.qcow2"
+        val host = FakeHost(
+            "dominfo" to ok(shutOff),
+            "undefine" to ok(),
+            "vol-delete" to err("Storage volume not found: no storage vol with matching path"),
+            "stat -L -- $path" to ExecResult(1, "", "stat: cannot statx '$path': Permission denied\n"),
+            "pool-list" to ok(" Name   State    Autostart\n---------------------------\n home   active   yes\n"),
+            "pool-refresh" to ok(),
+        )
+        val report = VirshClient(host, "qemu:///system").deleteDomain("web", listOf(path))
+        assertTrue(report.deleted.isEmpty())
+        assertEquals(
+            listOf(
+                path to "not in an active storage pool\n" +
+                    "Couldn't check whether the file still exists: stat: cannot statx '$path': Permission denied",
+            ),
+            report.notDeleted,
+        )
+        // The file may exist, so the pools are rescanned before giving up.
+        assertTrue("${host.commands}", host.commands.any { "pool-refresh home" in it })
     }
 
     @Test fun deleteRemovesNothingButTheDefinitionByDefault() = runBlocking {
