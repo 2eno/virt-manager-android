@@ -11,19 +11,22 @@ object PrivateKeyFile {
     /** Private keys take a few KiB; anything larger is not one. */
     const val MAX_BYTES = 64 * 1024
 
+    /** The file is not a private key; the message tells the user why. */
+    class NotAKeyException(message: String) : IllegalArgumentException(message)
+
     private val marker = Regex("-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")
 
     /**
      * Reads at most [MAX_BYTES] + 1 bytes of [input] and returns the key text, trimmed and ending
      * with a newline. Does not close [input].
      *
-     * @throws IllegalArgumentException with a message for the user when the file is larger than
-     *   [MAX_BYTES], is not UTF-8 text, or has no `-----BEGIN … PRIVATE KEY-----` line.
+     * @throws NotAKeyException when the file is larger than [MAX_BYTES], is not UTF-8 text, or has
+     *   no `-----BEGIN … PRIVATE KEY-----` line.
      * @throws java.io.IOException when reading fails.
      */
     fun read(input: InputStream): String {
         val bytes = readAtMost(input, MAX_BYTES + 1)
-        require(bytes.size <= MAX_BYTES) { "This file is larger than ${MAX_BYTES / 1024} KiB, so it is not a private key" }
+        if (bytes.size > MAX_BYTES) throw NotAKeyException("This file is larger than ${MAX_BYTES / 1024} KiB, so it is not a private key")
         val text = try {
             Charsets.UTF_8.newDecoder()
                 .onMalformedInput(CodingErrorAction.REPORT)
@@ -31,9 +34,9 @@ object PrivateKeyFile {
                 .decode(ByteBuffer.wrap(bytes))
                 .toString()
         } catch (_: CharacterCodingException) {
-            throw IllegalArgumentException("This file is not a text file, so it is not a private key")
+            throw NotAKeyException("This file is not a text file, so it is not a private key")
         }
-        require(marker.containsMatchIn(text)) { "This file has no \"-----BEGIN … PRIVATE KEY-----\" line" }
+        if (!marker.containsMatchIn(text)) throw NotAKeyException("This file has no \"-----BEGIN … PRIVATE KEY-----\" line")
         return text.trim() + "\n"
     }
 

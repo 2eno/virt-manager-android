@@ -161,7 +161,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                 }
             }
             read.onSuccess { privateKey = it; keyError = null }
-                .onFailure { keyError = if (it is IllegalArgumentException) it.message else "Could not read the file" }
+                .onFailure { keyError = if (it is PrivateKeyFile.NotAKeyException) it.message else "Could not read the file" }
         }
     }
 

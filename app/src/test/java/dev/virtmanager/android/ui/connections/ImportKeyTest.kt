@@ -16,6 +16,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.core.app.ActivityOptionsCompat
+import androidx.test.core.app.ApplicationProvider
 import dev.virtmanager.android.VirtManagerApp
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -23,6 +24,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 
@@ -36,12 +38,14 @@ class ImportKeyTest {
 
     private val key = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAA\n-----END OPENSSH PRIVATE KEY-----\n"
 
-    /** Opens the form, picks [file] with *Import* and returns the private key field's text. */
-    private fun import(file: File, waitFor: String): String {
-        // Stands in for the system file picker: every launch picks [file].
+    private fun import(file: File, waitFor: String): String = import(Uri.fromFile(file), waitFor)
+
+    /** Opens the form, picks [uri] with *Import* and returns the private key field's text. */
+    private fun import(uri: Uri, waitFor: String): String {
+        // Stands in for the system file picker: every launch picks [uri].
         val registry = object : ActivityResultRegistry() {
             override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>, input: I, options: ActivityOptionsCompat?) {
-                dispatchResult(requestCode, Uri.fromFile(file))
+                dispatchResult(requestCode, uri)
             }
         }
         val owner = object : ActivityResultRegistryOwner { override val activityResultRegistry = registry }
@@ -75,5 +79,22 @@ class ImportKeyTest {
     @Test fun aBinaryFileShowsAnError() {
         val file = tmp.newFile("photo.jpg").apply { writeBytes(byteArrayOf(0xff.toByte(), 0xd8.toByte(), 0xff.toByte(), 0xe0.toByte())) }
         assertEquals("", import(file, waitFor = "not a text file"))
+    }
+
+    /** Picks a document whose provider fails to open it with [failure]. */
+    private fun importFailingWith(failure: Exception): String {
+        val uri = Uri.parse("content://dev.virtmanager.test/key")
+        val resolver = ApplicationProvider.getApplicationContext<VirtManagerApp>().contentResolver
+        shadowOf(resolver).registerInputStreamSupplier(uri) { throw failure }
+        return import(uri, waitFor = "Could not read the file")
+    }
+
+    // The provider's own IllegalArgumentException is not a message about the key.
+    @Test fun aProviderErrorWithoutAMessageShowsAnError() {
+        assertEquals("", importFailingWith(IllegalArgumentException()))
+    }
+
+    @Test fun aProviderErrorDoesNotShowItsRawMessage() {
+        assertEquals("", importFailingWith(IllegalArgumentException("Unknown URI")))
     }
 }

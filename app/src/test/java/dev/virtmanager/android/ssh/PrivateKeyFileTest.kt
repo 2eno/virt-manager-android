@@ -42,7 +42,7 @@ class PrivateKeyFileTest {
 
     @Test fun rejectsALargerFileWithoutReadingAllOfIt() {
         val file = Endless()
-        val e = assertThrows(IllegalArgumentException::class.java) { PrivateKeyFile.read(file) }
+        val e = assertThrows(PrivateKeyFile.NotAKeyException::class.java) { PrivateKeyFile.read(file) }
         assertTrue(e.message, e.message!!.contains("larger than 64 KiB"))
         assertEquals(PrivateKeyFile.MAX_BYTES + 1L, file.read)
     }
@@ -50,12 +50,12 @@ class PrivateKeyFileTest {
     @Test fun rejectsAFileOneByteOverTheLimit() {
         val padded = key + "\n" + " ".repeat(PrivateKeyFile.MAX_BYTES - key.length - 1) + "\n"
         assertEquals(PrivateKeyFile.MAX_BYTES + 1, padded.toByteArray().size)
-        assertThrows(IllegalArgumentException::class.java) { read(padded) }
+        assertThrows(PrivateKeyFile.NotAKeyException::class.java) { read(padded) }
     }
 
     @Test fun rejectsBinaryContentEvenWithAKeyMarker() {
         val binary = byteArrayOf(0x7f, 0x45, 0x4c, 0x46, 0xff.toByte(), 0xfe.toByte(), 0x00) + key.toByteArray()
-        val e = assertThrows(IllegalArgumentException::class.java) { PrivateKeyFile.read(ByteArrayInputStream(binary)) }
+        val e = assertThrows(PrivateKeyFile.NotAKeyException::class.java) { PrivateKeyFile.read(ByteArrayInputStream(binary)) }
         assertTrue(e.message, e.message!!.contains("not a text file"))
     }
 
@@ -63,7 +63,7 @@ class PrivateKeyFileTest {
         val publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl user@host"
         val certificate = "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
         for (text in listOf(publicKey, certificate, "")) {
-            val e = assertThrows(IllegalArgumentException::class.java) { read(text) }
+            val e = assertThrows(PrivateKeyFile.NotAKeyException::class.java) { read(text) }
             assertTrue(e.message, e.message!!.contains("PRIVATE KEY"))
         }
     }
