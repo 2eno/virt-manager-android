@@ -42,7 +42,7 @@ class CancelInstallationDialogTest {
         CancelInstallationDialog(
             name = "new-vm",
             running = false,
-            disks = disks,
+            candidates = disks?.let { VirshClient.DeletionCandidates(it) },
             lookupError = null,
             onConfirm = { confirmed = it },
             onDismiss = {},

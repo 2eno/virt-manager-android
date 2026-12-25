@@ -256,7 +256,7 @@ class DeleteDomainTest {
             // The saved configuration, then the live XML (the same for a VM that is shut off).
             "dumpxml --inactive $dbUuid" to ok("$db\n__VMA_SEP__$db\n__VMA_SEP__"),
         )
-        val c = VirshClient(host, "qemu:///system").deletionCandidates("web")
+        val c = VirshClient(host, "qemu:///system").deletionCandidates("web").disks
         assertEquals(
             listOf(
                 VirshClient.DiskCandidate("vda", "/pool/web.qcow2", emptyList()),
@@ -291,8 +291,87 @@ class DeleteDomainTest {
         val host = snapshotListFails("this function is not supported by the connection driver: virDomainSnapshotNum")
         assertEquals(
             listOf(VirshClient.DiskCandidate("vda", "/pool/web.qcow2", emptyList())),
-            VirshClient(host, "qemu:///system").deletionCandidates("web"),
+            VirshClient(host, "qemu:///system").deletionCandidates("web").disks,
         )
+    }
+
+    private val poolStopped = "Requested operation is not valid: storage pool 'fast' is not active"
+
+    /** A VM with a file disk (vda) and a disk from the stopped pool "fast" (vdb), and no other VMs. */
+    private fun volumeInStoppedPool(vararg rules: Pair<String, ExecResult>) = FakeHost(
+        "dumpxml --inactive --security-info web" to ok(
+            """
+            <domain type='kvm'><name>web</name><devices>
+              <disk type='file' device='disk'><source file='/pool/web.qcow2'/><target dev='vda' bus='virtio'/></disk>
+              <disk type='volume' device='disk'><source pool='fast' volume='data.qcow2'/><target dev='vdb' bus='virtio'/></disk>
+            </devices></domain>
+            """.trimIndent(),
+        ),
+        "vol-path --pool fast data.qcow2" to err(poolStopped),
+        "list --all --uuid --name" to ok("$webUuid web\n"),
+        *rules,
+    )
+
+    private fun externalSnapshot(target: String, overlay: String, base: String, memory: String) =
+        "<domainsnapshot><memory snapshot='external' file='$memory'/>" +
+            "<disks><disk name='$target' snapshot='external' type='file'><source file='$overlay'/></disk></disks>" +
+            "<domain><devices><disk type='file' device='disk'><source file='$base'/><target dev='$target'/></disk></devices></domain>" +
+            "</domainsnapshot>\n"
+
+    @Test fun aVolumeWithoutAPathIsNamedAndTheOtherDisksAreOffered() = runBlocking {
+        val c = VirshClient(volumeInStoppedPool("snapshot-list" to ok()), "qemu:///system").deletionCandidates("web")
+        assertEquals(listOf(VirshClient.DiskCandidate("vda", "/pool/web.qcow2", emptyList())), c.disks)
+        assertEquals(listOf(VirshClient.UnresolvedFiles("vdb: fast/data.qcow2", poolStopped)), c.unresolved)
+    }
+
+    @Test fun snapshotFilesOfAVolumeWithoutAPathAreStillOffered() = runBlocking {
+        val host = volumeInStoppedPool(
+            "snapshot-list" to ok("s1\n"),
+            "snapshot-dumpxml web s1" to ok(externalSnapshot("vdb", "/snap/data.s1", "/snap/data.base", "/snap/s1.mem") + "__VMA_SEP__"),
+        )
+        val c = VirshClient(host, "qemu:///system").deletionCandidates("web")
+        assertEquals(listOf("/pool/web.qcow2", "/snap/data.s1", "/snap/data.base", "/snap/s1.mem"), c.disks.map { it.path })
+        assertEquals(listOf("vdb: fast/data.qcow2"), c.unresolved.map { it.name })
+    }
+
+    /**
+     * A VM with the snapshots s1 and s2, where reading both at once gives [s1] for s1, and reading
+     * s1 on its own is answered with [alone].
+     */
+    private fun unreadableSnapshot(s1: String, alone: ExecResult) = FakeHost(
+        "dumpxml --inactive --security-info web" to ok(
+            "<domain type='kvm'><name>web</name><devices><disk type='file' device='disk'>" +
+                "<source file='/pool/web.s2'/><target dev='vda' bus='virtio'/></disk></devices></domain>",
+        ),
+        "snapshot-list" to ok("s1\ns2\n"),
+        "snapshot-dumpxml web s1 ; echo" to
+            ok("${s1}__VMA_SEP__${externalSnapshot("vda", "/pool/web.s2", "/pool/web.s1", "/pool/s2.mem")}__VMA_SEP__"),
+        "snapshot-dumpxml web s1" to alone,
+        "list --all --uuid --name" to ok("$webUuid web\n"),
+    )
+
+    @Test fun anUnreadableSnapshotIsNamedAndTheOtherFilesAreOffered() = runBlocking {
+        val locked = "Timed out during operation: cannot acquire state change lock"
+        val c = VirshClient(unreadableSnapshot("", err(locked)), "qemu:///system").deletionCandidates("web")
+        assertEquals(listOf("/pool/web.s2", "/pool/web.s1", "/pool/s2.mem"), c.disks.map { it.path })
+        assertEquals(listOf(VirshClient.UnresolvedFiles("snapshot s1", locked)), c.unresolved)
+    }
+
+    @Test fun aSnapshotWithBrokenXmlIsNamed() = runBlocking {
+        val broken = "<domainsnapshot>\n"
+        val c = VirshClient(unreadableSnapshot(broken, ok(broken)), "qemu:///system").deletionCandidates("web")
+        assertEquals(listOf("/pool/web.s2", "/pool/web.s1", "/pool/s2.mem"), c.disks.map { it.path })
+        assertEquals(listOf(VirshClient.UnresolvedFiles("snapshot s1", "its XML couldn't be read")), c.unresolved)
+    }
+
+    @Test fun aSnapshotReadableOnItsOwnIsOffered() = runBlocking {
+        val s1 = ok(externalSnapshot("vda", "/pool/web.s1", "/pool/web.qcow2", "/pool/s1.mem"))
+        val c = VirshClient(unreadableSnapshot("", s1), "qemu:///system").deletionCandidates("web")
+        assertEquals(
+            setOf("/pool/web.s2", "/pool/web.s1", "/pool/web.qcow2", "/pool/s1.mem", "/pool/s2.mem"),
+            c.disks.map { it.path }.toSet(),
+        )
+        assertTrue("${c.unresolved}", c.unresolved.isEmpty())
     }
 
     @Test fun scriptRunsOneVirshAndSplitsOnTheMarker() = runBlocking {

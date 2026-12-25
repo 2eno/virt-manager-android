@@ -226,7 +226,7 @@ fun VmDetailScreen(
         CancelInstallationDialog(
             name = state.name,
             running = active,
-            disks = state.deleteCandidates,
+            candidates = state.deleteCandidates,
             lookupError = state.deleteLookupError,
             onConfirm = { cancelling = false; vm.delete(it) },
             onDismiss = { cancelling = false },
@@ -256,7 +256,7 @@ fun VmDetailScreen(
         DeleteVmDialog(
             name = state.name,
             running = active,
-            disks = state.deleteCandidates,
+            candidates = state.deleteCandidates,
             lookupError = state.deleteLookupError,
             onConfirm = { vm.delete(it); deleting = false },
             onDismiss = { deleting = false },
@@ -316,22 +316,22 @@ private fun CustomizeBanner(busy: Boolean, onBegin: () -> Unit, onCancel: () -> 
  * Confirms virt-manager's "Cancel installation", which deletes the VM, with the delete dialog: the
  * files deleting the VM can remove (its disk images, and the files its snapshots left behind) are
  * listed and start checked; files another VM uses, or may use, start unchecked. The caller looks
- * them up when the dialog opens, since disks may have been added while customizing: [disks] is
- * null until then. [lookupError] says why the lookup failed, with [disks] empty: only the VM
- * definition is deleted then. [onConfirm] gets the paths to delete.
+ * them up when the dialog opens, since disks may have been added while customizing: [candidates]
+ * is null until then. [lookupError] says why the lookup failed, with [candidates] empty: only the
+ * VM definition is deleted then. [onConfirm] gets the paths to delete.
  */
 @Composable
 internal fun CancelInstallationDialog(
     name: String,
     running: Boolean,
-    disks: List<VirshClient.DiskCandidate>?,
+    candidates: VirshClient.DeletionCandidates?,
     lookupError: String?,
     onConfirm: (deletePaths: List<String>) -> Unit,
     onDismiss: () -> Unit,
 ) = DeleteVmDialog(
     name = name,
     running = running,
-    disks = disks,
+    candidates = candidates,
     onConfirm = onConfirm,
     onDismiss = onDismiss,
     title = "Cancel installation?",
