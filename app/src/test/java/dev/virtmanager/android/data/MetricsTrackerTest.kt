@@ -100,8 +100,6 @@ class MetricsTrackerTest {
         // Busy domain: diskIO = 10000 + 0 = 10000 B/s, netIO = 5000 + 0 = 5000 B/s.
         // Peak = max(oldPeak*0.995, diskIO, netIO, 1.0) = 10000.
         // Normalised disk = 10000/10000 = 1.0.
-        System.err.println("DEBUG busyM = $busyM")
-        System.err.println("DEBUG busyM diskHistory = ${busyM.diskHistory}")
         assertEquals(1.0, busyM.diskHistory[0].toDouble(), 0.01)
         // Normalised net = 5000/5000 = 1.0 (peakNet is separate from peakDisk).
         assertEquals(1.0, busyM.netHistory[0].toDouble(), 0.01)
@@ -127,9 +125,7 @@ class MetricsTrackerTest {
 
         // Quiet peak decays: 100 * 0.995 = 99.5 => clamped to 99.5.
         // ratio = 0/99.5 = 0.0.
-        System.err.println("DEBUG quiet3 = $quiet3")
-        System.err.println("DEBUG quiet3 diskHistory = ${quiet3.diskHistory}")
-        assertEquals(0.0, quiet3.diskHistory[0].toDouble(), 0.01)
+        assertEquals(0.0, quiet3.diskHistory.last().toDouble(), 0.01)
 
         // --- Poll 4: add extra domain — existing VMs' metrics must not change ---
         val m4 = t.update(
