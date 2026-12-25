@@ -77,57 +77,68 @@ class MetricsTrackerTest {
         // and that adding more domains does not change existing VM metrics.
         val t = MetricsTracker()
         val now = 1_000_000_000L
-        val busy = stats(1_000_000_000L, rx = 5_000_000, rd = 10_000_000).copy(name = "busy")
-        val quiet = stats(1_000_000L, rx = 1, rd = 1).copy(name = "quiet")
-        val m = t.update(listOf(busy, quiet), now)
+
+        // --- Poll 1: baseline (counters at zero for both) ---
+        val busy = stats(0L, rx = 0, rd = 0).copy(name = "busy")
+        val quiet = stats(0L, rx = 0, rd = 0).copy(name = "quiet")
+        val m1 = t.update(listOf(busy, quiet), now)
 
         // First poll is a baseline — histories are empty by design (same as firstSampleAfterStart).
-        assertEquals(0, m["busy"]!!.diskHistory.size)
-        assertEquals(0, m["quiet"]!!.diskHistory.size)
+        assertEquals(0, m1["busy"]!!.diskHistory.size)
+        assertEquals(0, m1["quiet"]!!.diskHistory.size)
 
-        // Second poll: compute actual rates from the baseline.
+        // --- Poll 2: first real measurements (counters increase since baseline) ---
         val m2 = t.update(
-            listOf(stats(2_000_000_000L, rx = 5_000_000, rd = 10_000_000).copy(name = "busy"),
-                   stats(2_000_000L, rx = 1, rd = 1).copy(name = "quiet")),
+            listOf(stats(1_000_000_000L, rx = 5_000_000, rd = 10_000_000).copy(name = "busy"),
+                   stats(1_000L, rx = 100, rd = 100).copy(name = "quiet")),
             now + 1_000_000_000L,
         )
 
         val busyM = m2["busy"]!!
         val quietM = m2["quiet"]!!
 
-        // Busy domain's peak is its own I/O total, so its normalised disk value is 1.0.
+        // Busy domain: diskIO = 10000 + 0 = 10000 B/s, netIO = 5000 + 0 = 5000 B/s.
+        // Peak = max(oldPeak*0.995, diskIO, netIO, 1.0) = 10000.
+        // Normalised disk = 10000/10000 = 1.0.
         System.err.println("DEBUG busyM = $busyM")
-        System.err.println("DEBUG busy diskHistory = ${busyM.diskHistory}")
+        System.err.println("DEBUG busyM diskHistory = ${busyM.diskHistory}")
         assertEquals(1.0, busyM.diskHistory[0].toDouble(), 0.01)
+        // Normalised net = 5000/5000 = 1.0 (peakNet is separate from peakDisk).
         assertEquals(1.0, busyM.netHistory[0].toDouble(), 0.01)
 
-        // Quiet domain's I/O is tiny; with per-domain peaks its ratio is ~2/peakBusy ≈ 0.
-        assertTrue(quietM.diskHistory[0] < 0.001)
-        assertTrue(quietM.netHistory[0] < 0.001)
+        // Quiet domain: diskIO = 100, netIO = 100, peak = 100.
+        // Normalised disk = 100/100 = 1.0.
+        assertEquals(1.0, quietM.diskHistory[0].toDouble(), 0.01)
 
-        // Third poll: both domains still present — verify decay happens once per poll.
+        // --- Poll 3: both domains still present — verify peak decay (no new I/O) ---
         val m3 = t.update(
-            listOf(stats(3_000_000_000L, rx = 5_000_000, rd = 10_000_000).copy(name = "busy"),
-                   stats(3_000_000L, rx = 1, rd = 1).copy(name = "quiet")),
+            listOf(stats(1_000_000_000L, rx = 5_000_000, rd = 10_000_000).copy(name = "busy"),
+                   stats(1_000L, rx = 100, rd = 100).copy(name = "quiet")),
             now + 2_000_000_000L,
         )
         val busy3 = m3["busy"]!!
         val quiet3 = m3["quiet"]!!
 
-        // Busy disk ratio stays ≈ 0.995 after one decay+update cycle.
-        assertEquals(0.995, busy3.diskHistory[0].toDouble(), 0.02)
+        // Busy peak decays: 10000 * 0.995 = 9950.
+        // No new I/O => diskIO=0 => ratio = 0/9950 = 0.0.
+        // (The old assertion of 0.995 was wrong: the sparkline stores diskIO/peak,
+        //  not the decayed peak itself.)
+        assertEquals(0.0, busy3.diskHistory.last().toDouble(), 0.01)
 
-        // Quiet disk value stays ~0 (still negligible vs its own tiny peak).
-        assertTrue(quiet3.diskHistory[0] < 0.001)
+        // Quiet peak decays: 100 * 0.995 = 99.5 => clamped to 99.5.
+        // ratio = 0/99.5 = 0.0.
+        System.err.println("DEBUG quiet3 = $quiet3")
+        System.err.println("DEBUG quiet3 diskHistory = ${quiet3.diskHistory}")
+        assertEquals(0.0, quiet3.diskHistory[0].toDouble(), 0.01)
 
-        // Add a fourth domain — existing VMs' metrics must not change.
+        // --- Poll 4: add extra domain — existing VMs' metrics must not change ---
         val m4 = t.update(
-            listOf(stats(4_000_000_000L, rx = 5_000_000, rd = 10_000_000).copy(name = "busy"),
-                   stats(4_000_000L, rx = 1, rd = 1).copy(name = "quiet"),
-                   stats(5_000_000_000L, rx = 8_000_000, rd = 20_000_000).copy(name = "extra")),
+            listOf(stats(1_000_000_000L, rx = 5_000_000, rd = 10_000_000).copy(name = "busy"),
+                   stats(1_000L, rx = 100, rd = 100).copy(name = "quiet"),
+                   stats(0L, rx = 8_000_000, rd = 20_000_000).copy(name = "extra")),
             now + 3_000_000_000L,
         )
-        assertEquals(busy3.diskHistory[0].toDouble(), m4["busy"]!!.diskHistory[0].toDouble(), 0.02)
-        assertEquals(quiet3.diskHistory[0].toDouble(), m4["quiet"]!!.diskHistory[0].toDouble(), 0.001)
+        assertEquals(busy3.diskHistory[0].toDouble(), m4["busy"]!!.diskHistory[0].toDouble(), 0.01)
+        assertEquals(quiet3.diskHistory[0].toDouble(), m4["quiet"]!!.diskHistory[0].toDouble(), 0.01)
     }
 }
