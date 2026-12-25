@@ -30,13 +30,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * A delete confirmation in progress; [disks] is null until the VM's disk images have been looked
- * up, [lookupError] says why that failed.
+ * A delete confirmation in progress; [candidates] is null until the VM's disk images have been
+ * looked up, [lookupError] says why that failed.
  */
 data class DeleteRequest(
     val name: String,
     val running: Boolean,
-    val disks: List<VirshClient.DiskCandidate>? = null,
+    val candidates: VirshClient.DeletionCandidates? = null,
     val lookupError: String? = null,
 )
 
@@ -203,12 +203,12 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
         _state.update { it.copy(deleteRequest = DeleteRequest(domain.name, domain.state.isActive)) }
         viewModelScope.launch {
             val update: (DeleteRequest) -> DeleteRequest = try {
-                val disks = conn().virsh.deletionCandidates(domain.name)
-                ({ it.copy(disks = disks) })
+                val candidates = conn().virsh.deletionCandidates(domain.name)
+                ({ it.copy(candidates = candidates) })
             } catch (t: Throwable) {
                 // Still allow deleting the definition; the dialog says why no disks are offered.
                 val why = ConnectionManager.friendly(t)
-                ({ it.copy(disks = emptyList(), lookupError = why) })
+                ({ it.copy(candidates = VirshClient.DeletionCandidates(),lookupError = why) })
             }
             _state.update { s -> if (s.deleteRequest?.name == domain.name) s.copy(deleteRequest = update(s.deleteRequest)) else s }
         }

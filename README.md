@@ -70,6 +70,7 @@ argument is shell-quoted.
   Snapshots, Settings (autostart, rename, XML editor, delete).
 - **Delete** – like virt-manager: each of the VM's disk images has its own checkbox; images
   another VM also uses start unchecked and say which VM; install media are never offered.
+  Disks and snapshots whose files can't be looked up are named with the reason and kept.
   The VM is forced off and undefined with its managed save, snapshot metadata, NVRAM and TPM
   state, and files that libvirt can't delete (not in an active storage pool) are listed
   afterwards instead of being silently left behind.

@@ -101,7 +101,7 @@ class RealSnapshotTest {
         virsh.start("snap-uefi")
         virsh.createSnapshot("snap-uefi", "s1", null)
         virsh.createSnapshot("snap-uefi", "s2", null)
-        val candidates = virsh.deletionCandidates("snap-uefi")
+        val candidates = virsh.deletionCandidates("snap-uefi").disks
         // The current overlay, the older images behind it and both memory files.
         assertEquals(files("snap-uefi").map { "$images/$it" }.sorted(), candidates.map { it.path }.sorted())
         val report = virsh.deleteDomain("snap-uefi", candidates.map { it.path })

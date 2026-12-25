@@ -146,7 +146,7 @@ fun MachinesTab(
         DeleteVmDialog(
             name = req.name,
             running = req.running,
-            disks = req.disks,
+            candidates = req.candidates,
             lookupError = req.lookupError,
             onConfirm = vm::confirmDelete,
             onDismiss = vm::cancelDelete,

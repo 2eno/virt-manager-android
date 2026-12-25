@@ -39,7 +39,7 @@ data class VmUiState(
     val message: String? = null,
     val deleted: Boolean = false,
     /** Disk images offered by the delete dialog; null while loading. */
-    val deleteCandidates: List<VirshClient.DiskCandidate>? = null,
+    val deleteCandidates: VirshClient.DeletionCandidates? = null,
     val deleteLookupError: String? = null,
     /** Files a deletion couldn't remove, shown before leaving the page. */
     val deleteReport: VirshClient.DeleteReport? = null,
@@ -192,7 +192,7 @@ class VmDetailViewModel(
         try {
             _state.update { it.copy(deleteCandidates = virsh().deletionCandidates(name)) }
         } catch (t: Throwable) {
-            _state.update { it.copy(deleteLookupError = ConnectionManager.friendly(t), deleteCandidates = emptyList()) }
+            _state.update { it.copy(deleteLookupError = ConnectionManager.friendly(t), deleteCandidates = VirshClient.DeletionCandidates()) }
         }
     }
 
