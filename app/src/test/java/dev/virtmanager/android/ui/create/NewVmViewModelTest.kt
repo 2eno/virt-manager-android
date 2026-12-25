@@ -10,6 +10,7 @@ import dev.virtmanager.android.libvirt.VirshClient
 import java.io.IOException
 import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -19,7 +20,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
-/** A second tap on Create while a slow host is still answering must not start a second creation. */
+/** Creating only once despite repeated taps, and reporting host listings that fail while loading. */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class NewVmViewModelTest {
@@ -29,9 +30,15 @@ class NewVmViewModelTest {
         /** While set, `vol-list`, the first host call of a creation, waits for it. */
         var volList: CompletableDeferred<Unit>? = null
         var failDefine = false
+        /** Commands containing one of these fail. */
+        val failing = mutableSetOf<String>()
+        /** Output of successful commands containing the key. */
+        val output = mutableMapOf<String, String>()
 
         override suspend fun run(command: String, stdin: String?): ExecResult {
             commands += command
+            if (failing.any { it in command }) return ExecResult(1, "", "error: permission denied\n")
+            output.entries.firstOrNull { it.key in command }?.let { return ExecResult(0, it.value, "") }
             return when {
                 "vol-list" in command -> {
                     volList?.await()
@@ -126,5 +133,50 @@ class NewVmViewModelTest {
         create()
         idle()
         assertCreatedOnce()
+    }
+
+    private fun listOnePool() {
+        host.output["pool-list"] = " Name     State     Autostart\n------------------------------\n images   running   yes\n"
+    }
+
+    private fun retry() {
+        vm.retry()
+        idle()
+    }
+
+    @Test fun aFailedPoolListIsShownAndRetryFillsThePools() {
+        listOnePool()
+        host.failing += "pool-list"
+        assertEquals("permission denied", vm.env.value.poolError)
+        assertEquals("permission denied", vm.env.value.isoError) // ISO images are searched in the pools
+        assertNull("the rest of the wizard still loads", vm.env.value.error)
+        assertNull(vm.env.value.networkError)
+
+        host.failing.clear()
+        retry()
+        assertEquals(listOf("images"), vm.env.value.pools.map { it.name })
+        assertNull(vm.env.value.poolError)
+        assertNull(vm.env.value.isoError)
+        assertFalse(vm.env.value.loading)
+    }
+
+    @Test fun aFailedNetworkListIsShown() {
+        host.failing += "net-list"
+        assertEquals("permission denied", vm.env.value.networkError)
+        assertNull(vm.env.value.poolError)
+    }
+
+    @Test fun aFailedVolumeListIsShown() {
+        listOnePool()
+        host.failing += "vol-list"
+        assertEquals("permission denied", vm.env.value.isoError)
+        assertNull(vm.env.value.poolError)
+    }
+
+    @Test fun emptyListingsAreNotErrors() {
+        assertFalse(vm.env.value.loading)
+        assertNull(vm.env.value.poolError)
+        assertNull(vm.env.value.networkError)
+        assertNull(vm.env.value.isoError)
     }
 }
