@@ -56,6 +56,8 @@ android {
                     test.systemProperty("roborazzi.test.record", "true")
                 } else {
                     test.systemProperty("roborazzi.test.verify", "true")
+                    // Compare again when only a reference image changed.
+                    test.inputs.dir(rootProject.file("docs/screenshots"))
                 }
             }
         }
