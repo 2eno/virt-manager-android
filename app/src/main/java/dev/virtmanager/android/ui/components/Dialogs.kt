@@ -25,6 +25,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.SecureFlagPolicy
 import dev.virtmanager.android.R
 import dev.virtmanager.android.data.HostKeyPrompt
 import dev.virtmanager.android.ui.theme.MonoStyle
@@ -73,8 +75,11 @@ fun HostKeyDialog(prompt: HostKeyPrompt) {
 @Composable
 fun PasswordDialog(title: String, message: String, onConfirm: (String) -> Unit, onDismiss: () -> Unit) {
     var value by remember { mutableStateOf("") }
+    // The dialog is a window of its own; this leaves the flag of the screen below it alone.
+    val securePolicy = if (blockScreenshots()) SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(securePolicy = securePolicy),
         title = { Text(title) },
         text = {
             Column {
