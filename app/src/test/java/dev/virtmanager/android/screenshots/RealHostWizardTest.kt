@@ -19,6 +19,9 @@ import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.printToString
+import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
+import com.github.takahirom.roborazzi.RoborazziOptions
+import com.github.takahirom.roborazzi.RoborazziTaskType
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.virtmanager.android.MainActivity
 import dev.virtmanager.android.VirtManagerApp
@@ -49,7 +52,7 @@ import java.util.concurrent.TimeUnit
  * Opt-in and destructive for its own VMs only: needs VMA_IT_SSH_PORT / VMA_IT_SSH_KEY (root on
  * 127.0.0.1) and VMA_IT_REAL_URI (e.g. qemu:///system) with a "default" pool containing an ISO.
  */
-@OptIn(ExperimentalTestApi::class)
+@OptIn(ExperimentalTestApi::class, ExperimentalRoborazziApi::class)
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w400dp-h860dp-xhdpi", application = VirtManagerApp::class)
@@ -93,7 +96,8 @@ class RealHostWizardTest {
 
     private fun shot(name: String) {
         compose.waitForIdle()
-        compose.onRoot().captureRoboImage(File(out, "$name.png").path)
+        // Images for inspection without references: always record, never compare.
+        compose.onRoot().captureRoboImage(File(out, "$name.png").path, RoborazziOptions(taskType = RoborazziTaskType.Record))
     }
 
     private fun idle() = repeat(5) { Thread.sleep(100); shadowOf(Looper.getMainLooper()).idle() }

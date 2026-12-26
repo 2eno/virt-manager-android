@@ -1,5 +1,6 @@
 name: Android CI
 
+# Branches are built through their pull request; building their pushes too would run everything twice.
 on:
   push:
     branches: [main]
@@ -24,6 +25,8 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v5
+      - name: Compare screenshots with docs/screenshots
+        run: ./gradlew --no-daemon testDebugUnitTest --tests '*AppScreenshotTest'
       - name: Build, unit tests and lint
         run: ./gradlew --no-daemon assembleDebug testDebugUnitTest lintDebug
       # Unsigned release build: catches R8/shrinker and release-lint problems before a tag.
@@ -39,6 +42,7 @@ jobs:
           path: |
             app/build/reports/
             app/build/test-results/
+            app/build/outputs/roborazzi/
       - uses: actions/upload-artifact@v7
         with:
           name: virt-manager-android-debug-apk

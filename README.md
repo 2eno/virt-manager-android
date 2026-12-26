@@ -137,7 +137,8 @@ Requirements: JDK 17+, Android SDK with platform 35.
 
 ```bash
 ./gradlew assembleDebug          # app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest      # unit tests
+./gradlew testDebugUnitTest      # unit tests, compares screenshots with docs/screenshots
+./gradlew testDebugUnitTest -Precord --tests '*AppScreenshotTest'  # re-record the screenshots
 ./gradlew lintDebug
 ```
 
@@ -168,7 +169,7 @@ Opt-in integration tests run against real services when these variables are set:
 | `VMA_IT_JUMP_PORT`, `VMA_IT_NOFWD_PORT` | Two more sshds on 127.0.0.1 for the same key, the second with `AllowTcpForwarding no`. `JumpHostIntegrationTest` runs `virsh` and a console tunnel on the `VMA_IT_SSH_PORT` host through the jump host, and checks per-hop host keys and that errors (forwarding refused, unreachable target, wrong key, closed jump session) land on the right hop. |
 | `VMA_IT_VNC_PORT`, `VMA_IT_VNC_PW_PORT` + `VMA_IT_VNC_PW` | QEMU VNC displays (e.g. `qemu-system-x86_64 -display none -vnc 127.0.0.1:5`). `QemuVncIntegrationTest` renders the framebuffer and checks VNC password auth through the SSH tunnel. |
 | `VMA_IT_QEMU` | `qemu-system-x86_64` installed locally. `QemuKeyboardIntegrationTest` starts QEMU with key tracing and checks that typed symbols such as `!` reach the guest with Shift. |
-| `VMA_IT_TESTNODE` | Path to a libvirt test-driver node XML on that host; `AppScreenshotTest` runs the app under Robolectric and records `docs/screenshots`. |
+| `VMA_IT_TESTNODE` | Path to a libvirt test-driver node XML on that host; `AppScreenshotTest` runs the app under Robolectric and compares it with `docs/screenshots` (`-Precord` re-records them). Its `editor` test needs no host and always runs. |
 | `VMA_IT_REAL_URI` | A real libvirtd URI on that host (e.g. `qemu:///system`, with a `default` pool holding an ISO). `RealHostWizardTest` drives the New VM wizard through bridge validation, inactive networks, leftover images, a VM that fails to start, customize-before-install, the hardware pages, Add Hardware (including a PCI host device), Remove, the XML editors, leaving and resuming an unfinished setup, and Cancel installation. `RealSnapshotTest` (local `virsh`) takes, reverts and deletes internal and external snapshots, and deletes a VM with external ones. `RealDeleteTest` (local `virsh`) deletes VMs with shared disks, disks outside active pools, volume disks and a running UEFI VM with TPM. `RealLibvirtConfigTest` (local `virsh`) saves every editor field and all Add Hardware types through libvirt and boots an edited VM. They create and delete their own VMs. With `VMA_IT_HOME_USER` (a user in the libvirt group with a 0700 home folder), `RealQemuAccessTest` reproduces "Permission denied" for an ISO in that home folder and fixes it as that user. |
 
 ## Project layout
