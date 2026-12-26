@@ -63,8 +63,8 @@ argument is shell-quoted.
   loud warning if a key changes; stored passwords/keys are encrypted with an AES-GCM key held
   in the Android Keystore; backups of app data are disabled. Saved host keys that can't be read
   block every connection until you confirm a reset, which keeps a copy of the unreadable data.
-  The VNC console and the connection form (password, key passphrase, private key) set
-  `FLAG_SECURE`, so they are hidden from screenshots, screen recording and the Recents thumbnail.
+  The VNC console, the connection form (password, key passphrase, private key) and the SSH
+  password prompt set `FLAG_SECURE`, so they are hidden from screenshots, screen recording and the Recents thumbnail.
   Turn **Block screenshots** off in the theme menu on the connections screen to allow them (default: on).
 - **Machines** – search, filter by state, per-VM CPU and memory sparklines, one-tap primary
   action plus a full action menu; confirmations for destructive actions; VMs whose
