@@ -1082,9 +1082,16 @@ class VirshClient(
         runCatching { virsh("cpu-models", arch).lines().map { it.trim() }.filter { it.isNotEmpty() } }.getOrDefault(emptyList())
 
     /** All ISO images in active pools, used by the New VM wizard. */
-    suspend fun isoImages(): List<StorageVolume> =
+    suspend fun isoImages(onPoolError: (Throwable) -> Unit = {}): List<StorageVolume> =
         pools().filter { it.active }.flatMap { pool ->
-            runCatching { volumes(pool.name) }.getOrDefault(emptyList())
+            try {
+                volumes(pool.name)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onPoolError(e) // the other pools are still searched
+                emptyList()
+            }
         }.filter { it.name.endsWith(".iso", ignoreCase = true) || it.path.endsWith(".iso", ignoreCase = true) }
 }
 

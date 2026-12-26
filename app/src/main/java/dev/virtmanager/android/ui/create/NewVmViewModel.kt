@@ -13,6 +13,7 @@ import dev.virtmanager.android.libvirt.VirshClient
 import dev.virtmanager.android.libvirt.VirtualNetwork
 import dev.virtmanager.android.libvirt.config.DomainCapabilities
 import dev.virtmanager.android.libvirt.OsFamily
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -39,6 +40,10 @@ data class NewVmEnv(
     val progress: String? = null,
     val error: String? = null,
     val created: Created? = null,
+    /** Why a listing failed; null if it succeeded, even when it found nothing. */
+    val poolError: String? = null,
+    val networkError: String? = null,
+    val isoError: String? = null,
 )
 
 /**
@@ -56,13 +61,29 @@ class NewVmViewModel(
     val env = _env.asStateFlow()
 
     init {
+        load()
+    }
+
+    /** Queries the host again after a listing failed. */
+    fun retry() {
+        if (_env.value.loading || _env.value.progress != null) return
+        _env.update { it.copy(loading = true, error = null) }
+        load()
+    }
+
+    private fun load() {
         viewModelScope.launch {
             try {
                 val v = connect()
                 val details = v.hostDetails()
-                val pools = runCatching { v.pools() }.getOrDefault(emptyList())
-                val nets = runCatching { v.networks() }.getOrDefault(emptyList())
-                val isos = runCatching { v.isoImages() }.getOrDefault(emptyList())
+                var poolError: String? = null
+                var networkError: String? = null
+                var isoError: String? = null
+                val pools = listOrReport({ poolError = it }) { v.pools() }
+                val nets = listOrReport({ networkError = it }) { v.networks() }
+                val isos = listOrReport({ isoError = it }) {
+                    v.isoImages { isoError = ConnectionManager.friendly(it) }
+                }
                 val libvirtBridges = nets.mapNotNull { n -> runCatching { v.networkDetails(n.name).bridge }.getOrNull() }.toSet()
                 val bridges = runCatching { v.hostBridges(libvirtBridges) }.getOrNull()
                 val virtType = if (v.supportsKvm()) "kvm" else "qemu"
@@ -86,6 +107,9 @@ class NewVmViewModel(
                         tpmEmulator = tpm,
                         session = session,
                         existingNames = names,
+                        poolError = poolError,
+                        networkError = networkError,
+                        isoError = isoError,
                     )
                 }
             } catch (t: Throwable) {
@@ -93,6 +117,17 @@ class NewVmViewModel(
             }
         }
     }
+
+    /** [list]'s result, or an empty list after passing the failure message to [report]. */
+    private suspend fun <T> listOrReport(report: (String) -> Unit, list: suspend () -> List<T>): List<T> =
+        try {
+            list()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            report(ConnectionManager.friendly(e))
+            emptyList()
+        }
 
     /**
      * Creates the disk, defines the VM and optionally starts it. If defining fails, the new disk is
@@ -102,6 +137,8 @@ class NewVmViewModel(
     fun create(spec: NewVmSpec, diskGiB: Int?, pool: String?, start: Boolean, customize: Boolean) {
         // Set before launching: a second tap during a slow host call must not start a second creation.
         if (_env.value.progress != null || _env.value.created != null) return
+        // The spec was built from lists a retry is about to replace, e.g. without the default network.
+        if (_env.value.loading) return
         _env.update { it.copy(progress = "Preparing…", error = null) }
         viewModelScope.launch {
             // Leaving the screen must not stop creation half-way (a disk without a VM, or a rollback

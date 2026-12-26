@@ -91,7 +91,7 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
     var createDisk by rememberSaveable { mutableStateOf(true) }
     var diskGiB by rememberSaveable { mutableFloatStateOf(20f) }
     var pool by rememberSaveable { mutableStateOf<String?>(null) }
-    var network by rememberSaveable { mutableStateOf<String?>(null) } // "net:<name>", "br:<bridge>" or "none"
+    var pickedNetwork by rememberSaveable { mutableStateOf<String?>(null) } // "net:<name>", "br:<bridge>" or "none"
     var bridge by rememberSaveable { mutableStateOf("") }
     var uefi by rememberSaveable { mutableStateOf(false) }
     var startAfter by rememberSaveable { mutableStateOf(true) }
@@ -100,14 +100,13 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
     LaunchedEffect(env.loading) {
         if (!env.loading) {
             if (pool == null) pool = env.pools.firstOrNull { it.name == "default" }?.name ?: env.pools.firstOrNull()?.name
-            if (network == null) network = when {
-                env.session -> "user"
-                else -> env.networks.firstOrNull { it.name == "default" }?.let { "net:${it.name}" }
-                    ?: env.networks.firstOrNull()?.let { "net:${it.name}" } ?: "user"
-            }
             if (bridge.isEmpty()) bridge = env.bridges?.firstOrNull().orEmpty()
             if (env.arch == "aarch64") uefi = true
         }
+    }
+    // Not stored until the user picks one, so that networks loaded by a retry still become the default.
+    val network = pickedNetwork ?: if (env.session) "user" else {
+        (env.networks.firstOrNull { it.name == "default" } ?: env.networks.firstOrNull())?.let { "net:${it.name}" } ?: "user"
     }
     LaunchedEffect(env.created) { env.created?.let { onDone(it) } }
     // While the VM is being created, stay here so the outcome (or its error) is shown.
@@ -136,7 +135,7 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
     val stepValid = when (step) {
         0 -> name.isNotBlank() && nameError == null
         2 -> !createDisk || pool != null
-        3 -> network?.startsWith("br:") != true || bridgeError == null
+        3 -> !network.startsWith("br:") || bridgeError == null
         else -> true
     }
 
@@ -150,8 +149,8 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
         network = when {
             network == "none" -> NetworkSource.None
             network == "user" -> NetworkSource.User
-            network?.startsWith("br:") == true -> NetworkSource.Bridge(bridge.trim())
-            network?.startsWith("net:") == true -> NetworkSource.Virtual(network!!.removePrefix("net:"))
+            network.startsWith("br:") -> NetworkSource.Bridge(bridge.trim())
+            network.startsWith("net:") -> NetworkSource.Virtual(network.removePrefix("net:"))
             else -> NetworkSource.None
         },
         osFamily = os,
@@ -191,7 +190,7 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
                             onClick = {
                                 vm.create(buildSpec(), if (createDisk) diskGiB.roundToInt() else null, pool, startAfter, customize)
                             },
-                            enabled = env.progress == null && stepValid,
+                            enabled = env.progress == null && !env.loading && stepValid,
                             modifier = Modifier.weight(1f),
                         ) { Text(if (customize) "Customize" else "Create") }
                     }
@@ -246,6 +245,7 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
                                 }
                             }
                             Text("Install media", style = MaterialTheme.typography.titleSmall)
+                            ListingError("ISO images", env.isoError, vm::retry)
                             ChoiceRow("No install media", "Boot from the network or an existing disk", media.isBlank()) { media = "" }
                             env.isos.forEach { iso ->
                                 ChoiceRow(iso.name, iso.path, media == iso.path) { media = iso.path }
@@ -257,7 +257,7 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
                                 singleLine = true,
                                 modifier = Modifier.fillMaxWidth(),
                             )
-                            if (env.isos.isEmpty()) {
+                            if (env.isos.isEmpty() && env.isoError == null) {
                                 Text(
                                     "No ISO images were found in the host's storage pools. Copy one to /var/lib/libvirt/images and refresh the pool.",
                                     style = MaterialTheme.typography.bodySmall,
@@ -298,7 +298,8 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
                                     Slider(value = diskGiB, onValueChange = { diskGiB = it.roundToInt().toFloat() }, valueRange = 1f..1024f)
                                 }
                                 Text("Storage pool", style = MaterialTheme.typography.titleSmall)
-                                if (env.pools.isEmpty()) {
+                                ListingError("storage pools", env.poolError, vm::retry)
+                                if (env.pools.isEmpty() && env.poolError == null) {
                                     Text("No active storage pools on this host.", color = MaterialTheme.colorScheme.error)
                                 }
                                 env.pools.forEach { p ->
@@ -308,12 +309,13 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
                         }
                         3 -> {
                             Text("Network", style = MaterialTheme.typography.titleSmall)
+                            ListingError("networks", env.networkError, vm::retry)
                             env.networks.forEach { n ->
                                 ChoiceRow(
                                     "Virtual network \"${n.name}\"",
                                     if (n.active) "Active" else "Inactive · started together with the VM",
                                     network == "net:${n.name}",
-                                ) { network = "net:${n.name}" }
+                                ) { pickedNetwork = "net:${n.name}" }
                             }
                             val bridges = env.bridges
                             ChoiceRow(
@@ -323,9 +325,9 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
                                     bridges.isEmpty() -> "No bridges found on the host"
                                     else -> "Host bridges: ${bridges.joinToString()}"
                                 },
-                                network?.startsWith("br:") == true,
-                            ) { network = "br:" }
-                            if (network?.startsWith("br:") == true) {
+                                network.startsWith("br:"),
+                            ) { pickedNetwork = "br:" }
+                            if (network.startsWith("br:")) {
                                 if (!bridges.isNullOrEmpty()) {
                                     Row(
                                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -349,8 +351,8 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
                                 "Usermode networking",
                                 "Outgoing access through QEMU; works without host setup" + if (env.session) " (recommended for session connections)" else "",
                                 network == "user",
-                            ) { network = "user" }
-                            ChoiceRow("No network", null, network == "none") { network = "none" }
+                            ) { pickedNetwork = "user" }
+                            ChoiceRow("No network", null, network == "none") { pickedNetwork = "none" }
 
                             if (env.arch != "aarch64") {
                                 SwitchRow("UEFI firmware", "Required for Secure Boot, Windows 11 and most modern OSes", uefi) { uefi = it }
@@ -388,6 +390,12 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
             }
         }
     }
+}
+
+/** Why [what] couldn't be listed, with a retry; nothing if [error] is null. */
+@Composable
+private fun ListingError(what: String, error: String?, onRetry: () -> Unit) {
+    ErrorBanner(error?.let { "Could not load $what: $it" }, onDismiss = null, onRetry = onRetry)
 }
 
 @Composable
