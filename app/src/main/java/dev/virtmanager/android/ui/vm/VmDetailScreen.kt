@@ -1,8 +1,6 @@
 package dev.virtmanager.android.ui.vm
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.ui.text.AnnotatedString
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.foundation.text.selection.SelectionContainer
 import dev.virtmanager.android.ui.theme.MonoStyle
 import dev.virtmanager.android.libvirt.QemuAccess
@@ -54,10 +52,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboard
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -72,6 +72,8 @@ import dev.virtmanager.android.ui.hw.HardwareList
 import dev.virtmanager.android.ui.components.DomainAction
 import dev.virtmanager.android.ui.components.ErrorBanner
 import dev.virtmanager.android.ui.components.StateBadge
+import dev.virtmanager.android.ui.components.textClip
+import kotlinx.coroutines.launch
 
 // "Overview" is the first page of the Hardware tab, as in virt-manager; this tab is live status.
 private val tabs = listOf("Status", "Hardware", "Snapshots", "Settings")
@@ -372,7 +374,8 @@ private fun AccessProblemDialog(p: QemuAccess.Problem, onFix: () -> Unit, onDism
 /** QEMU was refused an image file; the fix needs root on the host, so the commands are shown. */
 @Composable
 private fun FileProblemDialog(p: QemuAccess.FileProblem, onDismiss: () -> Unit) {
-    val clipboard = LocalClipboardManager.current
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
     val commands = p.commands.joinToString("\n")
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -400,7 +403,13 @@ private fun FileProblemDialog(p: QemuAccess.FileProblem, onDismiss: () -> Unit) 
         },
         confirmButton = {
             if (p.readable && !p.apparmor) TextButton(onClick = onDismiss) { Text("OK") }
-            else TextButton(onClick = { clipboard.setText(AnnotatedString(commands)); onDismiss() }) { Text("Copy commands") }
+            else TextButton(onClick = {
+                // Dismiss last: closing the dialog cancels its scope.
+                scope.launch {
+                    clipboard.setClipEntry(textClip("commands", commands, sensitive = false))
+                    onDismiss()
+                }
+            }) { Text("Copy commands") }
         },
         dismissButton = { if (!p.readable || p.apparmor) TextButton(onClick = onDismiss) { Text("Close") } },
     )
