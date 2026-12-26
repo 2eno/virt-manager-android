@@ -123,6 +123,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
     val savedProfiles by app.repository.connections.collectAsState(initial = null)
     val profiles = savedProfiles.orEmpty()
     var error by remember { mutableStateOf<String?>(null) }
+    var keyImportError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(connectionId) {
         if (connectionId == null) return@LaunchedEffect
@@ -150,7 +151,23 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
 
     val importKey = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
-            context.contentResolver.openInputStream(uri)?.use { privateKey = it.readBytes().toString(Charsets.UTF_8).trim() + "\n" }
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                when (val result = readPrivateKeyFile(stream)) {
+                    is KeyImportResult.Success -> {
+                        keyImportError = null
+                        privateKey = result.text + "\n"
+                    }
+                    is KeyImportResult.FileTooLarge -> {
+                        keyImportError = "File is too large for a private key (max ${result.maxSize / 1024} KiB)"
+                    }
+                    is KeyImportResult.NotUtf8 -> {
+                        keyImportError = "The file does not contain valid UTF-8 text"
+                    }
+                    is KeyImportResult.MissingPrivateKeyMarker -> {
+                        keyImportError = "The file is not a private key (no \"-----BEGIN\" marker)"
+                    }
+                }
+            }
         }
     }
 
@@ -294,6 +311,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                         scope.launch {
                             val key = withContext(Dispatchers.Default) { SshCrypto.generateEd25519("virt-manager-android") }
                             privateKey = key.privateKeyPem
+                            keyImportError = null
                             passphrase = ""
                             publicKey = key.publicKeyLine
                         }
@@ -309,6 +327,9 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                             }
                         }) { Text("Public key") }
                     }
+                }
+                if (keyImportError != null) {
+                    Text(keyImportError!!, color = MaterialTheme.colorScheme.error)
                 }
                 OutlinedTextField(
                     passphrase, { passphrase = it }, label = { Text("Key passphrase (if any)") }, singleLine = true,
