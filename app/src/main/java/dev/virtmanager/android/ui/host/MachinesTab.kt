@@ -230,6 +230,7 @@ private fun VmCard(
                             DropdownMenuItem(
                                 text = { Text(a.label) },
                                 leadingIcon = { Icon(a.icon, null) },
+                                enabled = !busy,
                                 onClick = { menu = false; onAction(a) },
                             )
                         }
