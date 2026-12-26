@@ -76,7 +76,7 @@ class RealDeleteTest {
         define("del-a", "$images/del-a.qcow2", "$images/del-shared.qcow2")
         define("del-b", "$images/del-b.qcow2", "$images/del-shared.qcow2")
 
-        val candidates = virsh.deletionCandidates("del-a")
+        val candidates = virsh.deletionCandidates("del-a").disks
         assertEquals(listOf("$images/del-a.qcow2", "$images/del-shared.qcow2"), candidates.map { it.path })
         assertEquals(listOf("del-b"), candidates.first { it.path.endsWith("shared.qcow2") }.sharedWith)
         assertTrue(candidates.first { it.path.endsWith("del-a.qcow2") }.sharedWith.isEmpty())
@@ -103,7 +103,7 @@ class RealDeleteTest {
         virsh.refreshPool("default")
         define("del-a", "$images/del-a.qcow2", "$loose/data.qcow2", "${stoppedPool.path}/del-c.qcow2")
 
-        val paths = virsh.deletionCandidates("del-a").map { it.path }
+        val paths = virsh.deletionCandidates("del-a").disks.map { it.path }
         val report = virsh.deleteDomain("del-a", paths)
         assertFalse(virsh.exists("del-a"))
         assertEquals(listOf("$images/del-a.qcow2"), report.deleted)
@@ -122,7 +122,7 @@ class RealDeleteTest {
         define("del-a", "$images/del-a.qcow2",
             "<disk type='volume' device='disk'><driver name='qemu' type='qcow2'/><source pool='default' volume='del-vol.qcow2'/>" +
                 "<target dev='vdb' bus='virtio'/></disk>")
-        val c = virsh.deletionCandidates("del-a")
+        val c = virsh.deletionCandidates("del-a").disks
         assertEquals(listOf("$images/del-a.qcow2", "$images/del-vol.qcow2"), c.map { it.path })
         val report = virsh.deleteDomain("del-a", c.map { it.path })
         assertEquals(2, report.deleted.size)

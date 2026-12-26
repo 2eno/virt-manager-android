@@ -57,7 +57,10 @@ class LiveConnection(
 )
 
 /** Owns the SSH sessions for all open connections (the "connection list" of virt-manager). */
-class ConnectionManager(private val repository: ConnectionRepository) {
+class ConnectionManager(
+    private val repository: ConnectionRepository,
+    private val decrypt: (String?) -> String? = SecretCipher::decrypt,
+) {
 
     private val pool = ConnectionPool<LiveConnection>(isAlive = { it.ssh.isConnected }, close = { it.ssh.close() })
     private val prompts = HostKeyPrompts()
@@ -74,9 +77,10 @@ class ConnectionManager(private val repository: ConnectionRepository) {
         prompts.ask(host, port, type, fp, changed, hop, caller)
     }
 
+    /** Whether the user must type the password of [profile]: none is saved, or it can't be read any more. */
     fun needsPassword(profile: ConnectionProfile): Boolean =
-        profile.authMethod == AuthMethod.PASSWORD &&
-            profile.encryptedPassword == null && pool.password(profile.id) == null
+        profile.authMethod == AuthMethod.PASSWORD && pool.password(profile.id) == null &&
+            (profile.encryptedPassword == null || isUnreadable(profile.encryptedPassword, decrypt))
 
     /** The first profile on the way to [profile] (jump hosts first) that still needs a password. */
     fun passwordNeededFor(profile: ConnectionProfile, all: List<ConnectionProfile>): ConnectionProfile? =
@@ -147,15 +151,32 @@ class ConnectionManager(private val repository: ConnectionRepository) {
         }
     }
 
-    private fun sshTarget(p: ConnectionProfile, passwordOf: (String) -> String?) = SshTarget(
-        host = p.host,
-        port = p.port,
-        username = p.username,
-        password = SecretCipher.decrypt(p.encryptedPassword) ?: passwordOf(p.id),
-        privateKey = if (p.authMethod == AuthMethod.KEY) SecretCipher.decrypt(p.encryptedPrivateKey) else null,
-        keyPassphrase = SecretCipher.decrypt(p.encryptedKeyPassphrase),
-        compression = p.compression,
-    )
+    /**
+     * @throws UnreadableCredentialException if a saved credential that [p] logs in with can't be
+     * decrypted, unless it is a password the user has typed meanwhile.
+     */
+    private fun sshTarget(p: ConnectionProfile, passwordOf: (String) -> String?): SshTarget {
+        val password = decrypt(p.encryptedPassword) ?: passwordOf(p.id)
+        fun check(encrypted: String?, what: String) {
+            if (isUnreadable(encrypted, decrypt)) throw UnreadableCredentialException(what, p.name)
+        }
+        when (p.authMethod) {
+            AuthMethod.PASSWORD -> if (password == null) check(p.encryptedPassword, "password")
+            AuthMethod.KEY -> {
+                check(p.encryptedPrivateKey, "private key")
+                check(p.encryptedKeyPassphrase, "key passphrase")
+            }
+        }
+        return SshTarget(
+            host = p.host,
+            port = p.port,
+            username = p.username,
+            password = password,
+            privateKey = if (p.authMethod == AuthMethod.KEY) decrypt(p.encryptedPrivateKey) else null,
+            keyPassphrase = decrypt(p.encryptedKeyPassphrase),
+            compression = p.compression,
+        )
+    }
 
     fun disconnect(id: String) = pool.disconnect(id)
 
@@ -172,6 +193,8 @@ class ConnectionManager(private val repository: ConnectionRepository) {
             generateSequence(t) { it.cause }.filterIsInstance<UnreadableDataException>().firstOrNull()?.let { return it.message.orEmpty() }
             val msg = t.message ?: t.javaClass.simpleName
             return when {
+                // First: it contains the profile's name, which may look like one of the errors below.
+                t is UnreadableCredentialException -> msg
                 isAuthFailure(msg) -> "Authentication failed"
                 msg.contains("UnknownHostException", true) || t is java.net.UnknownHostException -> "Unknown host"
                 msg.contains("timeout", true) || msg.contains("timed out", true) -> "Connection timed out"

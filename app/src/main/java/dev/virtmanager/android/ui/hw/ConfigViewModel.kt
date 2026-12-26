@@ -10,16 +10,20 @@ import dev.virtmanager.android.libvirt.DomainState
 import dev.virtmanager.android.libvirt.StoragePool
 import dev.virtmanager.android.libvirt.StorageVolume
 import dev.virtmanager.android.libvirt.VirshClient
+import dev.virtmanager.android.libvirt.VirshException
 import dev.virtmanager.android.libvirt.VirtualNetwork
 import dev.virtmanager.android.libvirt.config.DeviceSettings
+import dev.virtmanager.android.libvirt.config.DiskSettings
 import dev.virtmanager.android.libvirt.config.DomainCapabilities
 import dev.virtmanager.android.libvirt.config.DomainConfig
 import dev.virtmanager.android.libvirt.config.HostDevice
 import dev.virtmanager.android.libvirt.config.OsVariant
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 data class ConfigState(
     val config: DomainConfig? = null,
@@ -84,53 +88,124 @@ class ConfigViewModel(
 
     fun reload() = viewModelScope.launch {
         try {
-            val v = virsh()
-            val cfg = v.inactiveConfig(name)
-            val info = runCatching { v.domInfo(name) }.getOrNull()
-            val caps = if (_state.value.caps === DomainCapabilities.UNKNOWN) v.domainCapabilities(cfg) else _state.value.caps
-            _state.update {
-                it.copy(
-                    config = cfg, version = it.version + 1, caps = caps,
-                    state = info?.state ?: it.state, autostart = info?.autostart ?: it.autostart,
-                )
-            }
+            load(virsh())
         } catch (t: Throwable) {
             _state.update { it.copy(error = ConnectionManager.friendly(t)) }
         }
     }
 
+    private suspend fun load(v: VirshClient) {
+        val cfg = v.inactiveConfig(name)
+        val info = runCatching { v.domInfo(name) }.getOrNull()
+        val caps = if (_state.value.caps === DomainCapabilities.UNKNOWN) v.domainCapabilities(cfg) else _state.value.caps
+        _state.update {
+            it.copy(
+                config = cfg, version = it.version + 1, caps = caps,
+                state = info?.state ?: it.state, autostart = info?.autostart ?: it.autostart,
+            )
+        }
+    }
+
     /**
-     * Applies [edit] to a fresh copy of the saved configuration and defines it. [before] runs
-     * first (e.g. creating a new disk image); [rollback] undoes it if libvirt rejects the result.
+     * Applies [edit] to a fresh copy of the saved configuration and defines it, then runs [after]
+     * (e.g. the same change in the running VM). Does nothing while another change is being saved.
      */
     fun apply(
         message: String,
-        before: (suspend VirshClient.() -> Unit)? = null,
-        rollback: (suspend VirshClient.() -> Unit)? = null,
         after: (suspend VirshClient.() -> Unit)? = null,
         edit: DomainConfig.() -> Unit,
-    ) = viewModelScope.launch {
+    ) = save(message, createDisk = null, after = after) { edit() }
+
+    /** Creates a [sizeGiB] image in [pool] and adds it to the VM as a disk with [settings]. */
+    fun addNewDisk(settings: DiskSettings, pool: String, sizeGiB: Int) = save(
+        "Storage added",
+        createDisk = {
+            val format = settings.format ?: "qcow2"
+            val volume = uniqueVolumeName(pool, "$name." + if (format == "qcow2") "qcow2" else "img")
+            NewDisk(pool, volume, createVolume(pool, volume, sizeGiB, format))
+        },
+        after = null,
+    ) { disk -> addDevice(settings.copy(source = disk!!.path).toXml(this)) }
+
+    /** A disk image created for the change being saved. */
+    private data class NewDisk(val pool: String, val volume: String, val path: String)
+
+    private fun save(
+        message: String,
+        createDisk: (suspend VirshClient.() -> NewDisk)?,
+        after: (suspend VirshClient.() -> Unit)?,
+        edit: DomainConfig.(NewDisk?) -> Unit,
+    ) {
+        // Set before launching, so that a second tap can't start a second change. After success
+        // the page is about to close.
+        if (_state.value.busy || _state.value.done) return
         _state.update { it.copy(busy = true, error = null) }
-        val v = try { virsh() } catch (t: Throwable) {
-            _state.update { it.copy(busy = false, error = ConnectionManager.friendly(t)) }
-            return@launch
-        }
-        var prepared = false
-        try {
-            before?.invoke(v)
-            prepared = true
-            val cfg = v.inactiveConfig(name)
-            cfg.edit()
-            v.saveConfig(name, cfg)
-            after?.invoke(v)
-            val note = if (_state.value.running) " (takes effect after the next shutdown and start)" else ""
-            _state.update { it.copy(busy = false, message = message + note, done = true) }
-            reload()
-        } catch (t: Throwable) {
-            if (prepared) rollback?.let { runCatching { it(v) } }
-            _state.update { it.copy(busy = false, error = t.message ?: ConnectionManager.friendly(t)) }
+        viewModelScope.launch {
+            // Leaving the page must not stop a change half-way: a started command finishes on the
+            // host anyway, and its result decides whether a new disk image may be deleted.
+            withContext(NonCancellable) { saveSteps(message, createDisk, after, edit) }
         }
     }
+
+    private suspend fun saveSteps(
+        message: String,
+        createDisk: (suspend VirshClient.() -> NewDisk)?,
+        after: (suspend VirshClient.() -> Unit)?,
+        edit: DomainConfig.(NewDisk?) -> Unit,
+    ) {
+        val v = try { virsh() } catch (t: Throwable) {
+            _state.update { it.copy(busy = false, error = ConnectionManager.friendly(t)) }
+            return
+        }
+        var disk: NewDisk? = null
+        var defining = false
+        try {
+            disk = createDisk?.invoke(v)
+            val cfg = v.inactiveConfig(name)
+            cfg.edit(disk)
+            defining = true
+            v.saveConfig(name, cfg)
+        } catch (t: Throwable) {
+            // Only an error from virsh itself says that the definition was refused. After a timeout
+            // or a lost connection, libvirt may still save it later.
+            val refused = !defining || t is VirshException
+            val kept = disk?.let { discardUnlessUsed(v, it, refused) }
+            _state.update { it.copy(busy = false, error = listOfNotNull(reason(t), kept).joinToString("\n")) }
+            return
+        }
+
+        // From here on the configuration is saved, whatever else fails.
+        try {
+            after?.invoke(v)
+        } catch (t: Throwable) {
+            runCatching { load(v) } // before the error, which it must not replace
+            _state.update {
+                it.copy(busy = false, error = "The configuration was saved, but the follow-up step failed: ${reason(t)}")
+            }
+            return
+        }
+        val note = if (_state.value.running) " (takes effect after the next shutdown and start)" else ""
+        _state.update { it.copy(busy = false, message = message + note, done = true) }
+        reload()
+    }
+
+    /**
+     * Deletes [disk] after a failed save, but only if the VM certainly doesn't use it: the
+     * definition was [refused] and the saved configuration, read again, doesn't mention the image.
+     *
+     * @return what to tell the user about an image that is still there; null if it was deleted.
+     */
+    private suspend fun discardUnlessUsed(v: VirshClient, disk: NewDisk, refused: Boolean): String? {
+        val used = runCatching { v.inactiveConfig(name).mentions(disk.path) }.getOrNull()
+        return when {
+            used == true -> "The new disk image ${disk.path} was kept because the VM's saved configuration uses it."
+            used == null || !refused -> "The new disk image ${disk.path} was kept because the VM may use it."
+            else -> runCatching { v.deleteVolume(disk.pool, disk.volume) }.exceptionOrNull()
+                ?.let { "The new disk image ${disk.path} could not be deleted: ${reason(it)}" }
+        }
+    }
+
+    private fun reason(t: Throwable): String = t.message ?: ConnectionManager.friendly(t)
 
     fun setAutostart(on: Boolean) = viewModelScope.launch {
         try {

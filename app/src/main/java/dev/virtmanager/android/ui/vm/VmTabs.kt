@@ -288,7 +288,7 @@ fun VmSettingsTab(state: VmUiState, vm: VmDetailViewModel, onEditXml: () -> Unit
         DeleteVmDialog(
             name = state.name,
             running = active,
-            disks = state.deleteCandidates,
+            candidates = state.deleteCandidates,
             lookupError = state.deleteLookupError,
             onConfirm = { vm.delete(it); deleting = false },
             onDismiss = { deleting = false },

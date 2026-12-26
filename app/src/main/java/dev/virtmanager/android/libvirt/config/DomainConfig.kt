@@ -424,6 +424,13 @@ class DomainConfig private constructor(internal val doc: Document) {
         devicesEl.replaceChild(el, old)
     }
 
+    /** Whether [path] is the value of any attribute or text element, e.g. the source of a disk. */
+    fun mentions(path: String): Boolean {
+        fun Element.has(): Boolean =
+            (0 until attributes.length).any { attributes.item(it).nodeValue == path } || text() == path || elements().any { it.has() }
+        return root.has()
+    }
+
     /** First free target name for [bus] ("vda", "sdb", "hdc", "fda"). */
     fun nextTarget(bus: String, exclude: Element? = null): String {
         val prefix = when (bus) { "virtio" -> "vd"; "ide" -> "hd"; "fdc" -> "fd"; "xen" -> "xvd"; else -> "sd" }
