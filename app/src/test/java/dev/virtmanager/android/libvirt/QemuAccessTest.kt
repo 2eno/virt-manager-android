@@ -25,6 +25,19 @@ class QemuAccessTest {
         assertNull(QemuAccess.qemuIdentity("<capabilities><host/></capabilities>", "kvm"))
     }
 
+    @Test fun oversizedIdsDoNotThrow() {
+        val caps = """
+            <capabilities><host><secmodel><model>dac</model>
+              <baselabel type='kvm'>+99999999999:+994</baselabel>
+              <baselabel type='qemu'>+64055:+108</baselabel>
+            </secmodel></host></capabilities>
+        """.trimIndent()
+        assertEquals(64055 to 108, QemuAccess.qemuIdentity(caps, "kvm"))
+        val out = "P /img\nD 99999999999 0 755 /\nD 0 0 755 /img\n"
+        val problem = QemuAccess.parse(out, 64055, 108)
+        assertNull(problem)
+    }
+
     @Test fun classicPermissionBits() {
         val home = QemuAccess.Dir("/home/zeno", 1000, 1000, "700".toInt(8))
         assertFalse(QemuAccess.canSearch(home, qemu, setOf(kvmGroup)))

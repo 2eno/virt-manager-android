@@ -7,6 +7,7 @@
     <string name="action_edit">Modifier</string>
     <string name="action_more">Plus d’options</string>
     <string name="action_dismiss">Fermer</string>
+    <string name="action_retry">Réessayer</string>
 
     <!-- Shared dialogs (ui/components/Dialogs.kt) -->
     <string name="password_label">Mot de passe</string>
@@ -38,4 +39,12 @@
     <string name="connections_password_jump_host">Hôte de rebond %1$s : %2$s</string>
     <string name="connections_delete_title">Supprimer la connexion ?</string>
     <string name="connections_delete_message">« %1$s » et ses identifiants enregistrés seront supprimés de cet appareil. Rien n’est modifié sur l’hôte.</string>
+    <string name="unreadable_connections">Les connexions enregistrées sont illisibles. Rien n’a été supprimé.</string>
+    <string name="unreadable_hosts">Les clés d’hôte enregistrées sont illisibles, aucun hôte ne peut donc être vérifié. Les connexions sont bloquées jusqu’à leur réinitialisation.</string>
+    <string name="unreadable_reset">Réinitialiser…</string>
+    <string name="unreadable_reset_confirm">Réinitialiser</string>
+    <string name="unreadable_connections_reset_title">Réinitialiser les connexions ?</string>
+    <string name="unreadable_connections_reset_message">La liste des connexions repart de zéro et vous devrez les ajouter à nouveau. Les données illisibles sont conservées sur cet appareil comme sauvegarde.</string>
+    <string name="unreadable_hosts_reset_title">Réinitialiser les clés d’hôte ?</string>
+    <string name="unreadable_hosts_reset_message">Chaque hôte redevient inconnu, et une clé modifiée entre-temps n’est plus signalée. Comparez chaque empreinte avant de lui faire confiance. Les données illisibles sont conservées sur cet appareil comme sauvegarde.</string>
 </resources>

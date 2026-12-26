@@ -46,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,7 +103,7 @@ object HwPages {
 @Composable
 private fun configViewModel(connectionId: String, vmName: String, key: String): ConfigViewModel {
     val app = app()
-    return viewModel(key = "cfg-$connectionId-$vmName-$key") { ConfigViewModel(app, connectionId, vmName) }
+    return viewModel(key = "cfg-$connectionId-$vmName-$key") { ConfigViewModel(vmName) { app.connections.connect(connectionId).virsh } }
 }
 
 /** virt-manager's left-hand list: general pages, every device, then "Add Hardware". */
@@ -202,7 +203,7 @@ fun HwPageScreen(connectionId: String, vmName: String, page: String, onBack: () 
     val state by vm.state.collectAsState()
     val context = LocalContext.current
     val holder = remember { ApplyHolder() }
-    var tab by remember { mutableIntStateOf(0) }
+    var tab by rememberSaveable { mutableIntStateOf(0) }
     var confirmRemove by remember { mutableStateOf(false) }
     val isDevice = page.startsWith("dev:")
     val cfg = state.config
@@ -240,8 +241,9 @@ fun HwPageScreen(connectionId: String, vmName: String, page: String, onBack: () 
             if (isDevice) {
                 if (device == null) { Text("This device no longer exists.", Modifier.padding(16.dp)); return@Column }
                 PrimaryTabRow(selectedTabIndex = tab) {
-                    Tab(tab == 0, { tab = 0; holder.set(null) }, text = { Text("Details") })
-                    Tab(tab == 1, { tab = 1; holder.set(null) }, text = { Text("XML") })
+                    // Leaving a tab discards what wasn't applied there.
+                    Tab(tab == 0, { if (tab != 0) vm.discardDeviceDrafts(); tab = 0; holder.set(null) }, text = { Text("Details") })
+                    Tab(tab == 1, { if (tab != 1) vm.discardDeviceDrafts(); tab = 1; holder.set(null) }, text = { Text("XML") })
                 }
             }
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
@@ -283,7 +285,8 @@ private fun DeviceDetails(index: Int, state: ConfigState, vm: ConfigViewModel, s
         setApply(null)
         return
     }
-    var draft by remember(state.version) { mutableStateOf(original) }
+    val key = DraftKey(index, state.version)
+    val draft = vm.formDraft?.takeIf { it.first == key }?.second ?: original
     val error = validate(draft, state)
     val wasCdrom = (original as? DiskSettings)?.device == "cdrom"
     val target = el.getElementsByTagName("target").item(0)?.attributes?.getNamedItem("dev")?.nodeValue
@@ -299,16 +302,17 @@ private fun DeviceDetails(index: Int, state: ConfigState, vm: ConfigViewModel, s
             },
         ) { d.apply(deviceElement(index) ?: error("Device is gone"), this) }
     } })
-    DeviceForm(draft, { draft = it }, state, vm, isNew = false)
+    DeviceForm(draft, { vm.formDraft = key to it }, state, vm, isNew = false)
     if (error != null) Text(error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
 }
 
 @Composable
 private fun DeviceXml(index: Int, state: ConfigState, vm: ConfigViewModel, setApply: (ApplyAction) -> Unit) {
     val original = remember(state.version) { state.config?.deviceXml(index).orEmpty() }
-    var xml by remember(state.version) { mutableStateOf(original) }
+    val key = DraftKey(index, state.version)
+    val xml = vm.xmlDraft?.takeIf { it.first == key }?.second ?: original
     setApply(if (xml == original) null else { { vm.apply("XML saved") { replaceDevice(index, xml) } } })
-    OutlinedTextField(xml, { xml = it }, textStyle = MonoStyle, modifier = Modifier.fillMaxWidth(), minLines = 8)
+    OutlinedTextField(xml, { vm.xmlDraft = key to it }, textStyle = MonoStyle, modifier = Modifier.fillMaxWidth(), minLines = 8)
     Note("Edits only this device. Full VM XML is in Settings → Edit XML.")
 }
 
@@ -349,12 +353,12 @@ fun AddHardwareScreen(connectionId: String, vmName: String, onBack: () -> Unit) 
     val vm = configViewModel(connectionId, vmName, HwPages.ADD)
     val state by vm.state.collectAsState()
     val context = LocalContext.current
-    var type by remember { mutableStateOf<HwType?>(null) }
-    var draft by remember { mutableStateOf<DeviceSettings?>(null) }
+    val type = hwTypes.firstOrNull { it.label == vm.addType }
+    var draft by vm::addDraft
     // Storage: create a new image (virt-manager's default) or use an existing one.
-    var createImage by remember { mutableStateOf(true) }
-    var sizeGiB by remember { mutableStateOf("20") }
-    var pool by remember { mutableStateOf<String?>(null) }
+    var createImage by vm::createImage
+    var sizeGiB by vm::sizeGiB
+    var pool by vm::pool
 
     LaunchedEffect(state.done) {
         if (state.done) {
@@ -379,24 +383,11 @@ fun AddHardwareScreen(connectionId: String, vmName: String, onBack: () -> Unit) 
         topBar = {
             TopAppBar(
                 title = { Column { Text(type?.let { "Add ${it.label}" } ?: "Add Hardware"); Text(vmName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) } },
-                navigationIcon = { IconButton(onClick = { if (type != null) { type = null; draft = null } else onBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
+                navigationIcon = { IconButton(onClick = { if (type != null) { vm.addType = null; draft = null } else onBack() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back") } },
                 actions = {
                     if (d != null) TextButton(onClick = {
-                        val cfg = state.config ?: return@TextButton
                         if (newDisk) {
-                            var created: Pair<String, String>? = null
-                            var path = ""
-                            vm.apply(
-                                "Storage added",
-                                before = {
-                                    val p = pool!!
-                                    val format = (d as DiskSettings).format ?: "qcow2"
-                                    val volName = uniqueVolumeName(p, "${cfg.name}." + if (format == "qcow2") "qcow2" else "img")
-                                    path = createVolume(p, volName, sizeGiB.toInt(), format)
-                                    created = p to volName
-                                },
-                                rollback = { created?.let { (p, v) -> deleteVolume(p, v) } },
-                            ) { addDevice((d as DiskSettings).copy(source = path).toXml(this)) }
+                            vm.addNewDisk(d as DiskSettings, pool!!, sizeGiB.toInt())
                         } else {
                             vm.apply("${type!!.label} added") { addDevice(d.toXml(this)) }
                         }
@@ -413,7 +404,7 @@ fun AddHardwareScreen(connectionId: String, vmName: String, onBack: () -> Unit) 
                     if (state.running) Note("Hardware is added to the VM's configuration and appears after the next shutdown and start.")
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)) {
                         hwTypes.forEachIndexed { i, t ->
-                            HwRow(typeIcon(t.label), t.label, null) { type = t; draft = t.make(state) }
+                            HwRow(typeIcon(t.label), t.label, null) { vm.addType = t.label; draft = t.make(state) }
                             if (i < hwTypes.lastIndex) HorizontalDivider(Modifier.padding(start = 56.dp))
                         }
                     }

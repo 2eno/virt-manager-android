@@ -23,8 +23,13 @@ object QemuAccess {
     fun qemuIdentity(capabilitiesXml: String, domainType: String?): Pair<Int, Int>? {
         val dac = Regex("<secmodel>\\s*<model>dac</model>(.*?)</secmodel>", RegexOption.DOT_MATCHES_ALL)
             .find(capabilitiesXml)?.groupValues?.get(1) ?: return null
+        // An id too large for an Int is skipped rather than thrown on.
         val labels = Regex("<baselabel type='([^']*)'>\\+?(\\d+):\\+?(\\d+)</baselabel>").findAll(dac)
-            .associate { it.groupValues[1] to (it.groupValues[2].toInt() to it.groupValues[3].toInt()) }
+            .mapNotNull { m ->
+                val uid = m.groupValues[2].toIntOrNull() ?: return@mapNotNull null
+                val gid = m.groupValues[3].toIntOrNull() ?: return@mapNotNull null
+                m.groupValues[1] to (uid to gid)
+            }.toMap()
         return labels[domainType] ?: labels.values.firstOrNull()
     }
 
@@ -64,9 +69,12 @@ object QemuAccess {
                 line.startsWith("D ") -> {
                     // A folder we couldn't stat ourselves can't be judged; leave it out.
                     val m = dirLine.find(line)
-                    aclTarget = if (m == null) null else current?.also { dirs ->
-                        val (u, g, mode, path) = m.destructured
-                        dirs += Dir(path, u.toInt(), g.toInt(), mode.toInt(8))
+                    val g = m?.groupValues
+                    val uid = g?.get(1)?.toIntOrNull()
+                    val gid = g?.get(2)?.toIntOrNull()
+                    val mode = g?.get(3)?.toIntOrNull(8)
+                    aclTarget = if (g == null || uid == null || gid == null || mode == null) null else current?.also { dirs ->
+                        dirs += Dir(g[4], uid, gid, mode)
                     }
                 }
                 line.startsWith("A ") -> aclTarget?.let { dirs ->

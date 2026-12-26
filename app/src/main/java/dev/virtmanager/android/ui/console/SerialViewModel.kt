@@ -5,11 +5,17 @@ import androidx.lifecycle.viewModelScope
 import dev.virtmanager.android.VirtManagerApp
 import dev.virtmanager.android.data.ConnectionManager
 import dev.virtmanager.android.ssh.SshSession
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.io.OutputStream
 
 data class SerialUiState(
     val lines: List<String> = emptyList(),
@@ -21,41 +27,68 @@ class SerialViewModel(
     private val app: VirtManagerApp,
     private val connectionId: String,
     val vmName: String,
+    private val openPty: suspend () -> SshSession.PtyChannel = {
+        val conn = app.connections.connect(connectionId)
+        conn.ssh.openPty(conn.virsh.consoleCommand(vmName))
+    },
 ) : ViewModel() {
     private val _state = MutableStateFlow(SerialUiState())
     val state = _state.asStateFlow()
-    private var pty: SshSession.PtyChannel? = null
+    @Volatile private var pty: SshSession.PtyChannel? = null
+    @Volatile private var writer: SerialWriter? = null
+    private var connection: Job? = null
     private val terminal = LineTerminal()
 
     init {
         connect()
     }
 
-    fun connect() = viewModelScope.launch(Dispatchers.IO) {
+    /** Opens the console, unless it is already open or opening: a second channel would be lost. */
+    fun connect() {
+        if (connection?.isActive == true) return
+        connection = viewModelScope.launch(Dispatchers.IO) { runConsole() }
+    }
+
+    private suspend fun CoroutineScope.runConsole() {
         try {
-            val conn = app.connections.connect(connectionId)
-            val channel = conn.ssh.openPty(conn.virsh.consoleCommand(vmName))
+            val channel = openPty()
             pty = channel
-            _state.update { it.copy(connected = true, error = null) }
-            // A Reader decodes UTF-8 sequences that straddle read boundaries correctly.
-            val reader = channel.input.reader(Charsets.UTF_8)
-            val buf = CharArray(8192)
-            var shown = 0L
-            while (true) {
-                val n = reader.read(buf)
-                if (n < 0) break
-                val text = String(buf, 0, n)
-                synchronized(terminal) { terminal.feed(text) }
-                // Copying the whole scrollback for every read is quadratic under a flood of
-                // output; show at most every 50 ms while more is waiting.
-                val now = System.nanoTime()
-                if (!reader.ready() || now - shown > 50_000_000) {
-                    shown = now
-                    _state.update { it.copy(lines = synchronized(terminal) { terminal.snapshot() }) }
+            val input = SerialWriter(channel.output)
+            try {
+                // onCleared may have run before it could see the channel.
+                ensureActive()
+                _state.update { it.copy(connected = true, error = null) }
+                launch {
+                    input.run { e ->
+                        _state.update { it.copy(error = ConnectionManager.friendly(e)) }
+                        // No more input gets through: end the read loop too, so the user can reconnect.
+                        runCatching { channel.close() }
+                    }
                 }
+                writer = input
+                // A Reader decodes UTF-8 sequences that straddle read boundaries correctly.
+                val reader = channel.input.reader(Charsets.UTF_8)
+                val buf = CharArray(8192)
+                var shown = 0L
+                while (true) {
+                    val n = reader.read(buf)
+                    if (n < 0) break
+                    val text = String(buf, 0, n)
+                    synchronized(terminal) { terminal.feed(text) }
+                    // Copying the whole scrollback for every read is quadratic under a flood of
+                    // output; show at most every 50 ms while more is waiting.
+                    val now = System.nanoTime()
+                    if (!reader.ready() || now - shown > 50_000_000) {
+                        shown = now
+                        _state.update { it.copy(lines = synchronized(terminal) { terminal.snapshot() }) }
+                    }
+                }
+                _state.update { it.copy(lines = synchronized(terminal) { terminal.snapshot() }) }
+                _state.update { it.copy(connected = false) }
+            } finally {
+                input.close()
+                channel.close()
             }
-            _state.update { it.copy(lines = synchronized(terminal) { terminal.snapshot() }) }
-            _state.update { it.copy(connected = false) }
         } catch (t: Throwable) {
             _state.update { it.copy(connected = false, error = ConnectionManager.friendly(t)) }
         }
@@ -64,10 +97,7 @@ class SerialViewModel(
     fun send(text: String) = write(text.toByteArray(Charsets.UTF_8))
 
     fun write(bytes: ByteArray) {
-        val p = pty ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching { p.output.write(bytes); p.output.flush() }
-        }
+        writer?.write(bytes)
     }
 
     fun clear() {
@@ -76,8 +106,45 @@ class SerialViewModel(
     }
 
     override fun onCleared() {
-        pty?.close()
+        // Closing writes to the network, and onCleared runs on the main thread.
+        val p = pty ?: return
+        closing.launch { runCatching { p.close() } }
     }
+
+    private companion object {
+        /** Outlives the view models, whose own scope is already cancelled in onCleared. */
+        val closing = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+}
+
+/**
+ * Writes console input to [output] in the order of the [write] calls. [run] is the only place that
+ * touches the stream and must be started once, so chunks can neither overtake nor interleave.
+ */
+class SerialWriter(private val output: OutputStream) {
+    private val queue = Channel<ByteArray>(Channel.UNLIMITED)
+
+    /** Queues [bytes] without blocking; dropped once the writer is closed. */
+    fun write(bytes: ByteArray) {
+        queue.trySend(bytes)
+    }
+
+    /** Writes queued input until [close]. The first failure closes the writer and goes to [onError]. */
+    suspend fun run(onError: (Exception) -> Unit) {
+        for (bytes in queue) {
+            try {
+                output.write(bytes)
+                output.flush()
+            } catch (e: Exception) {
+                close()
+                onError(e)
+                return
+            }
+        }
+    }
+
+    /** Drops input that is still queued and ends [run]; does not close [output]. */
+    fun close() = queue.cancel()
 }
 
 /**

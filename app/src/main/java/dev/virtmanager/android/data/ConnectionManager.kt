@@ -57,7 +57,10 @@ class LiveConnection(
 )
 
 /** Owns the SSH sessions for all open connections (the "connection list" of virt-manager). */
-class ConnectionManager(private val repository: ConnectionRepository) {
+class ConnectionManager(
+    private val repository: ConnectionRepository,
+    private val decrypt: (String?) -> String? = SecretCipher::decrypt,
+) {
 
     private val pool = ConnectionPool<LiveConnection>(isAlive = { it.ssh.isConnected }, close = { it.ssh.close() })
     private val prompts = HostKeyPrompts()
@@ -74,9 +77,10 @@ class ConnectionManager(private val repository: ConnectionRepository) {
         prompts.ask(host, port, type, fp, changed, hop, caller)
     }
 
+    /** Whether the user must type the password of [profile]: none is saved, or it can't be read any more. */
     fun needsPassword(profile: ConnectionProfile): Boolean =
-        profile.authMethod == AuthMethod.PASSWORD &&
-            profile.encryptedPassword == null && pool.password(profile.id) == null
+        profile.authMethod == AuthMethod.PASSWORD && pool.password(profile.id) == null &&
+            (profile.encryptedPassword == null || isUnreadable(profile.encryptedPassword, decrypt))
 
     /** The first profile on the way to [profile] (jump hosts first) that still needs a password. */
     fun passwordNeededFor(profile: ConnectionProfile, all: List<ConnectionProfile>): ConnectionProfile? =
@@ -98,9 +102,12 @@ class ConnectionManager(private val repository: ConnectionRepository) {
      * [id] is waited for: an unreachable host does not hold up connections to other hosts. The one
      * thing they share is the host key dialog, which asks one question at a time. See
      * [ConnectionPool.connect] for errors and cancellation.
+     *
+     * @param automatic true if the user did not ask for this attempt (polling, loading a screen):
+     * after a failure it may then be refused, see [ReconnectGate].
      */
-    suspend fun connect(id: String, password: String? = null): LiveConnection =
-        pool.connect(id, password) { passwordOf -> open(id, passwordOf) }
+    suspend fun connect(id: String, password: String? = null, automatic: Boolean = false): LiveConnection =
+        pool.connect(id, password, automatic) { passwordOf -> open(id, passwordOf) }
 
     /**
      * Opens the SSH session to [id] through its jump hosts, then checks that virsh works on it
@@ -111,7 +118,7 @@ class ConnectionManager(private val repository: ConnectionRepository) {
      */
     private suspend fun open(id: String, passwordOf: (String) -> String?): LiveConnection {
         val profile = repository.get(id) ?: error("Unknown connection")
-        val all = repository.connections.first()
+        val all = repository.connections.first().orEmpty()
         val chain = JumpChain.resolve(profile) { jumpId -> all.firstOrNull { it.id == jumpId } }
         val caller = currentCoroutineContext()[Job]
         val hops = chain.mapIndexed { i, p ->
@@ -144,15 +151,32 @@ class ConnectionManager(private val repository: ConnectionRepository) {
         }
     }
 
-    private fun sshTarget(p: ConnectionProfile, passwordOf: (String) -> String?) = SshTarget(
-        host = p.host,
-        port = p.port,
-        username = p.username,
-        password = SecretCipher.decrypt(p.encryptedPassword) ?: passwordOf(p.id),
-        privateKey = if (p.authMethod == AuthMethod.KEY) SecretCipher.decrypt(p.encryptedPrivateKey) else null,
-        keyPassphrase = SecretCipher.decrypt(p.encryptedKeyPassphrase),
-        compression = p.compression,
-    )
+    /**
+     * @throws UnreadableCredentialException if a saved credential that [p] logs in with can't be
+     * decrypted, unless it is a password the user has typed meanwhile.
+     */
+    private fun sshTarget(p: ConnectionProfile, passwordOf: (String) -> String?): SshTarget {
+        val password = decrypt(p.encryptedPassword) ?: passwordOf(p.id)
+        fun check(encrypted: String?, what: String) {
+            if (isUnreadable(encrypted, decrypt)) throw UnreadableCredentialException(what, p.name)
+        }
+        when (p.authMethod) {
+            AuthMethod.PASSWORD -> if (password == null) check(p.encryptedPassword, "password")
+            AuthMethod.KEY -> {
+                check(p.encryptedPrivateKey, "private key")
+                check(p.encryptedKeyPassphrase, "key passphrase")
+            }
+        }
+        return SshTarget(
+            host = p.host,
+            port = p.port,
+            username = p.username,
+            password = password,
+            privateKey = if (p.authMethod == AuthMethod.KEY) decrypt(p.encryptedPrivateKey) else null,
+            keyPassphrase = decrypt(p.encryptedKeyPassphrase),
+            compression = p.compression,
+        )
+    }
 
     fun disconnect(id: String) = pool.disconnect(id)
 
@@ -164,16 +188,20 @@ class ConnectionManager(private val repository: ConnectionRepository) {
                 val target = "${t.hop.target.host}" + if (t.hop.target.port != 22) ":${t.hop.target.port}" else ""
                 return "${if (t.isJump) "Jump host" else "Host"} ${t.hop.name} ($target): ${friendly(t.cause ?: t)}"
             }
-            generateSequence(t) { it.cause }.filterIsInstance<TunnelOpenException>().firstOrNull()?.let { return it.message!! }
+            generateSequence(t) { it.cause }.filterIsInstance<TunnelOpenException>().firstOrNull()?.let { return it.message ?: "Jump host tunnel failed" }
+            // JSch wraps what the known hosts throw.
+            generateSequence(t) { it.cause }.filterIsInstance<UnreadableDataException>().firstOrNull()?.let { return it.message.orEmpty() }
             val msg = t.message ?: t.javaClass.simpleName
             return when {
+                // First: it contains the profile's name, which may look like one of the errors below.
+                t is UnreadableCredentialException -> msg
                 isAuthFailure(msg) -> "Authentication failed"
                 msg.contains("UnknownHostException", true) || t is java.net.UnknownHostException -> "Unknown host"
                 msg.contains("timeout", true) || msg.contains("timed out", true) -> "Connection timed out"
                 msg.contains("Connection refused", true) -> "Connection refused"
                 msg.contains("EHOSTUNREACH", true) || msg.contains("No route to host", true) ->
                     "The host can't be reached (no route to host): it is down, hanging, rebooting or not on this network"
-                msg.contains("reject HostKey", true) || msg.contains("HostKey has been changed", true) -> "Host key rejected"
+                isHostKeyRejected(msg) -> "Host key rejected"
                 else -> msg
             }
         }
@@ -186,6 +214,12 @@ class ConnectionManager(private val repository: ConnectionRepository) {
          * asked again. [t] is the error of one hop: unwrap a [SshHopException] first.
          */
         internal fun isAuthFailure(t: Throwable): Boolean = isAuthFailure(t.message ?: t.javaClass.simpleName)
+
+        /** Whether the host key behind [t], one hop's error, was not accepted. */
+        internal fun isHostKeyRejected(t: Throwable): Boolean = isHostKeyRejected(t.message ?: t.javaClass.simpleName)
+
+        private fun isHostKeyRejected(msg: String): Boolean =
+            msg.contains("reject HostKey", true) || msg.contains("HostKey has been changed", true)
 
         private fun isAuthFailure(msg: String): Boolean =
             msg.contains("Auth fail", true) || msg.contains("Auth cancel", true) ||
@@ -202,11 +236,14 @@ class ConnectionManager(private val repository: ConnectionRepository) {
  *
  * @param isAlive whether an open connection still works.
  * @param close closes a connection; must not throw.
+ * @param now a monotonic clock in milliseconds, for the delays between automatic attempts.
  */
 internal class ConnectionPool<C : Any>(
     private val isAlive: (C) -> Boolean,
     private val close: (C) -> Unit,
+    now: () -> Long = { System.nanoTime() / 1_000_000 },
 ) {
+    private val gate = ReconnectGate(now)
     private val live = ConcurrentHashMap<String, C>()
     private val passwords = ConcurrentHashMap<String, String>()
 
@@ -250,11 +287,24 @@ internal class ConnectionPool<C : Any>(
      * withdrawn from the caller ends in JSch's "reject HostKey". A cancellation forgets no
      * password; a refusal by the server still does. [open] must close what it opened when it
      * fails or is cancelled.
+     *
+     * An [automatic] call makes no attempt while [ReconnectGate] holds [id] back after a failure:
+     * it throws that failure's error again. After a refusal by the server or a rejected host key
+     * that lasts until a call which is not automatic succeeds, or [disconnect].
      */
-    suspend fun connect(id: String, password: String?, open: suspend (passwordOf: (String) -> String?) -> C): C {
+    suspend fun connect(
+        id: String,
+        password: String?,
+        automatic: Boolean = false,
+        open: suspend (passwordOf: (String) -> String?) -> C,
+    ): C {
         get(id)?.let { return it }
         return locks.getOrPut(id) { Mutex() }.withLock {
-            get(id) ?: openLocked(id, password, open)
+            // Checked under the lock: the attempt waited for may just have failed.
+            get(id) ?: run {
+                if (automatic) gate.blocking(id)?.let { throw it }
+                openLocked(id, password, open)
+            }
         }
     }
 
@@ -267,6 +317,7 @@ internal class ConnectionPool<C : Any>(
         try {
             val conn = open { hopId -> passwords[hopId]?.also { used[hopId] = it } }
             live[id] = conn
+            gate.reset(id)
             setStatus(id, ConnectionStatus.Connected)
             return conn
         } catch (e: CancellationException) {
@@ -274,19 +325,26 @@ internal class ConnectionPool<C : Any>(
             throw e
         } catch (t: Throwable) {
             val (hopId, cause) = if (t is SshHopException) t.hop.id to (t.cause ?: t) else id to t
-            if (ConnectionManager.isAuthFailure(cause)) used[hopId]?.let { passwords.remove(hopId, it) }
+            val refused = ConnectionManager.isAuthFailure(cause)
+            if (refused) {
+                used[hopId]?.let { passwords.remove(hopId, it) }
+                // Even if the caller is gone: the server counted the attempt.
+                gate.failed(id, t, needsUser = true)
+            }
             // The caller is gone: what follows its cancellation is not a failure to show.
             val context = currentCoroutineContext()
             if (!context.isActive) {
                 setStatus(id, ConnectionStatus.Disconnected)
                 context.ensureActive()
             }
+            if (!refused) gate.failed(id, t, needsUser = ConnectionManager.isHostKeyRejected(cause))
             setStatus(id, ConnectionStatus.Failed(ConnectionManager.friendly(t)))
             throw t
         }
     }
 
     fun disconnect(id: String) {
+        gate.reset(id)
         live.remove(id)?.let(close)
         setStatus(id, ConnectionStatus.Disconnected)
     }

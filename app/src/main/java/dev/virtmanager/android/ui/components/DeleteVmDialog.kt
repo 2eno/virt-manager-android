@@ -39,14 +39,15 @@ import dev.virtmanager.android.ui.theme.MonoStyle
 /**
  * Confirms deleting a VM, like virt-manager's delete dialog: the VM's disk images are listed
  * with a checkbox each. Images that another VM uses, or may use, start unchecked and say which VM.
- * [disks] is null while they are being looked up, [lookupError] says why that failed;
+ * Files that couldn't be looked up are named in a warning, as they are kept.
+ * [candidates] is null while they are being looked up, [lookupError] says why that failed;
  * [onConfirm] gets the paths to delete.
  */
 @Composable
 fun DeleteVmDialog(
     name: String,
     running: Boolean,
-    disks: List<VirshClient.DiskCandidate>?,
+    candidates: VirshClient.DeletionCandidates?,
     onConfirm: (deletePaths: List<String>) -> Unit,
     onDismiss: () -> Unit,
     title: String = "Delete \"$name\"?",
@@ -54,6 +55,7 @@ fun DeleteVmDialog(
     deleteStorageByDefault: Boolean = false,
     lookupError: String? = null,
 ) {
+    val disks = candidates?.disks
     var removeStorage by remember { mutableStateOf(deleteStorageByDefault) }
     var selected by remember { mutableStateOf<Set<String>?>(null) }
     LaunchedEffect(disks) {
@@ -82,11 +84,13 @@ fun DeleteVmDialog(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.error,
                     )
-                    disks.isEmpty() -> Text(
-                        "This VM has no disk images to delete. Install media (ISO files) are never deleted.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    disks.isEmpty() -> if (candidates.unresolved.isEmpty()) {
+                        Text(
+                            "This VM has no disk images to delete. Install media (ISO files) are never deleted.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                     else -> {
                         CheckLine("Delete associated storage files", removeStorage, { removeStorage = it })
                         if (removeStorage) {
@@ -118,6 +122,7 @@ fun DeleteVmDialog(
                         }
                     }
                 }
+                if (!candidates?.unresolved.isNullOrEmpty()) UnresolvedWarning(candidates.unresolved)
             }
         },
         confirmButton = {
@@ -132,6 +137,25 @@ fun DeleteVmDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
     )
+}
+
+/** Names the files that deleting the VM leaves behind because their paths are unknown. */
+@Composable
+private fun UnresolvedWarning(unresolved: List<VirshClient.UnresolvedFiles>) {
+    Row(Modifier.padding(top = 8.dp)) {
+        Icon(Icons.Outlined.Warning, null, Modifier.size(16.dp), tint = MaterialTheme.colorScheme.tertiary)
+        Column(Modifier.padding(start = 4.dp)) {
+            Text(
+                "The files of these disks and snapshots couldn't be looked up and will be kept:",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.tertiary,
+            )
+            unresolved.forEach { u ->
+                Text(u.name, style = MonoStyle, modifier = Modifier.padding(top = 4.dp))
+                u.reason?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+            }
+        }
+    }
 }
 
 @Composable

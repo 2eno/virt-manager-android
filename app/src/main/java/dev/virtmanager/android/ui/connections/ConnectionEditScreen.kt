@@ -35,6 +35,7 @@ import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ExposedDropdownMenu
 import androidx.compose.material3.ExposedDropdownMenuBox
 import androidx.compose.material3.ExposedDropdownMenuDefaults
 import androidx.compose.material3.DropdownMenuItem
@@ -43,7 +44,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.MenuAnchorType
+import androidx.compose.material3.ExposedDropdownMenuAnchorType
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -73,8 +74,11 @@ import dev.virtmanager.android.data.AuthMethod
 import dev.virtmanager.android.data.ConnectionProfile
 import dev.virtmanager.android.data.JumpChain
 import dev.virtmanager.android.data.SecretCipher
+import dev.virtmanager.android.data.UnreadableDataException
+import dev.virtmanager.android.data.isUnreadable
 import dev.virtmanager.android.ssh.SshCrypto
 import dev.virtmanager.android.ui.app
+import dev.virtmanager.android.ui.components.ErrorBanner
 import dev.virtmanager.android.ui.theme.MonoStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -112,6 +116,11 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
     var savePassword by remember { mutableStateOf(true) }
     var privateKey by remember { mutableStateOf("") }
     var passphrase by remember { mutableStateOf("") }
+    // Saved credentials that can't be decrypted any more: their fields start empty.
+    var passwordUnreadable by remember { mutableStateOf(false) }
+    var keyUnreadable by remember { mutableStateOf(false) }
+    var passphraseUnreadable by remember { mutableStateOf(false) }
+    var loadedKey by remember { mutableStateOf("") }
     var sudo by remember { mutableStateOf(false) }
     var compression by remember { mutableStateOf(true) }
     var autoConnect by remember { mutableStateOf(false) }
@@ -122,11 +131,18 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
     var jumpHostId by remember { mutableStateOf<String?>(null) }
     var advanced by remember { mutableStateOf(false) }
     var jumpMenu by remember { mutableStateOf(false) }
-    val profiles by app.repository.connections.collectAsState(initial = emptyList())
+    val savedProfiles by app.repository.connections.collectAsState(initial = null)
+    val profiles = savedProfiles.orEmpty()
+    var error by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(connectionId) {
         if (connectionId == null) return@LaunchedEffect
-        val p = app.repository.get(connectionId) ?: return@LaunchedEffect
+        val p = try {
+            app.repository.get(connectionId)
+        } catch (e: UnreadableDataException) {
+            error = e.message
+            null
+        } ?: return@LaunchedEffect
         original = p
         name = p.name; host = p.host; port = p.port.toString(); username = p.username
         uri = p.libvirtUri; auth = p.authMethod; sudo = p.useSudo; compression = p.compression
@@ -138,6 +154,10 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
             password = SecretCipher.decrypt(p.encryptedPassword).orEmpty()
             privateKey = SecretCipher.decrypt(p.encryptedPrivateKey).orEmpty()
             passphrase = SecretCipher.decrypt(p.encryptedKeyPassphrase).orEmpty()
+            loadedKey = privateKey
+            passwordUnreadable = isUnreadable(p.encryptedPassword)
+            keyUnreadable = isUnreadable(p.encryptedPrivateKey)
+            passphraseUnreadable = isUnreadable(p.encryptedKeyPassphrase)
         }
         savePassword = p.encryptedPassword != null || p.authMethod == AuthMethod.KEY
         loaded = true
@@ -155,6 +175,10 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
 
     fun save() {
         scope.launch {
+            // An unreadable credential the user didn't replace stays stored as it is. A passphrase
+            // belongs to its key: with another key, an empty field means that there is none.
+            val keepPassword = passwordUnreadable && password.isEmpty()
+            val keepPassphrase = passphraseUnreadable && passphrase.isEmpty() && privateKey == loadedKey
             val profile = withContext(Dispatchers.Default) {
                 (original ?: ConnectionProfile(name = "", host = "")).copy(
                     name = name.ifBlank { host.trim() },
@@ -168,13 +192,26 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                     autoConnect = autoConnect,
                     sshOnly = sshOnly,
                     jumpHostId = jumpHostId,
-                    encryptedPassword = if (auth == AuthMethod.PASSWORD && savePassword) SecretCipher.encrypt(password) else null,
+                    encryptedPassword = when {
+                        auth != AuthMethod.PASSWORD || !savePassword -> null
+                        keepPassword -> original?.encryptedPassword
+                        else -> SecretCipher.encrypt(password)
+                    },
                     encryptedPrivateKey = if (auth == AuthMethod.KEY) SecretCipher.encrypt(privateKey.trim() + "\n") else null,
-                    encryptedKeyPassphrase = if (auth == AuthMethod.KEY) SecretCipher.encrypt(passphrase) else null,
+                    encryptedKeyPassphrase = when {
+                        auth != AuthMethod.KEY -> null
+                        keepPassphrase -> original?.encryptedKeyPassphrase
+                        else -> SecretCipher.encrypt(passphrase)
+                    },
                 )
             }
             original?.let { app.connections.disconnect(it.id) }
-            app.repository.upsert(profile)
+            try {
+                app.repository.upsert(profile)
+            } catch (e: UnreadableDataException) {
+                error = e.message
+                return@launch
+            }
             onDone()
         }
     }
@@ -196,6 +233,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            ErrorBanner(error, onDismiss = { error = null })
             if (!sshOnly) Text("Hypervisor", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
             if (!sshOnly) ExposedDropdownMenuBox(expanded = uriMenu, onExpandedChange = { uriMenu = it }) {
                 OutlinedTextField(
@@ -205,7 +243,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                     supportingText = { Text(uriPresets.firstOrNull { it.first == uri }?.second ?: "Custom URI") },
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(uriMenu) },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryEditable),
+                    modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryEditable),
                 )
                 ExposedDropdownMenu(expanded = uriMenu, onDismissRequest = { uriMenu = false }) {
                     uriPresets.forEach { (value, label) ->
@@ -258,6 +296,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
             if (auth == AuthMethod.PASSWORD) {
                 OutlinedTextField(
                     password, { password = it }, label = { Text("Password") }, singleLine = true,
+                    supportingText = unreadableHint("password", passwordUnreadable && password.isEmpty()),
                     visualTransformation = visual, trailingIcon = eye,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     modifier = Modifier.fillMaxWidth(),
@@ -267,6 +306,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                 OutlinedTextField(
                     privateKey, { privateKey = it },
                     label = { Text("Private key (OpenSSH / PEM)") },
+                    supportingText = unreadableHint("private key", keyUnreadable && privateKey.isEmpty()),
                     // Keep keyboards from learning or syncing the key.
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                     textStyle = MonoStyle,
@@ -284,6 +324,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                             val key = withContext(Dispatchers.Default) { SshCrypto.generateEd25519("virt-manager-android") }
                             privateKey = key.privateKeyPem
                             passphrase = ""
+                            passphraseUnreadable = false
                             publicKey = key.publicKeyLine
                         }
                     }) {
@@ -301,6 +342,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                 }
                 OutlinedTextField(
                     passphrase, { passphrase = it }, label = { Text("Key passphrase (if any)") }, singleLine = true,
+                    supportingText = unreadableHint("key passphrase", passphraseUnreadable && passphrase.isEmpty()),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
                     visualTransformation = visual,
                     modifier = Modifier.fillMaxWidth(),
@@ -339,7 +381,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
                             label = { Text("Jump host") },
                             supportingText = { Text("Its own login and host key are used for the first hop; it needs AllowTcpForwarding") },
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(jumpMenu) },
-                            modifier = Modifier.fillMaxWidth().menuAnchor(MenuAnchorType.PrimaryNotEditable),
+                            modifier = Modifier.fillMaxWidth().menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable),
                         )
                         ExposedDropdownMenu(expanded = jumpMenu, onDismissRequest = { jumpMenu = false }) {
                             DropdownMenuItem(text = { Text("None (direct connection)") }, onClick = { jumpHostId = null; jumpMenu = false })
@@ -389,6 +431,12 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
         )
     }
 }
+
+/** The text below the empty field of a saved credential that can't be decrypted any more, if [shown]. */
+private fun unreadableHint(what: String, shown: Boolean): (@Composable () -> Unit)? =
+    if (!shown) null else {
+        { Text("The saved $what can't be read any more. Enter it again.", color = MaterialTheme.colorScheme.error) }
+    }
 
 @Composable
 fun SwitchRow(title: String, subtitle: String?, checked: Boolean, onChange: (Boolean) -> Unit) {

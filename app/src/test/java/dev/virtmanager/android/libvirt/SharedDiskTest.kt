@@ -119,7 +119,7 @@ class SharedDiskTest {
     /** A shut-off VM with one disk, saved by libvirt without its backing chain. */
     private fun shutOff(name: String, uuid: String, path: String) = Vm(name, uuid, domain(name, fileDisk(path)))
 
-    private suspend fun candidate(host: Host) = VirshClient(host, "qemu:///system").deletionCandidates("tpl").single()
+    private suspend fun candidate(host: Host) = VirshClient(host, "qemu:///system").deletionCandidates("tpl").disks.single()
 
     @Test fun aShutOffLinkedCloneKeepsTheTemplateImage() = runBlocking {
         val host = Host(

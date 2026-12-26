@@ -6,8 +6,8 @@ import dev.virtmanager.android.VirtManagerApp
 import dev.virtmanager.android.data.ConnectionManager
 import dev.virtmanager.android.data.DomainMetrics
 import dev.virtmanager.android.data.HostCpuTracker
-import dev.virtmanager.android.data.LiveConnection
 import dev.virtmanager.android.data.MetricsTracker
+import dev.virtmanager.android.data.UnreadableDataException
 import dev.virtmanager.android.libvirt.DomainStats
 import dev.virtmanager.android.libvirt.NetworkDetails
 import dev.virtmanager.android.libvirt.NodeMemStats
@@ -29,13 +29,13 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
- * A delete confirmation in progress; [disks] is null until the VM's disk images have been looked
- * up, [lookupError] says why that failed.
+ * A delete confirmation in progress; [candidates] is null until the VM's disk images have been
+ * looked up, [lookupError] says why that failed.
  */
 data class DeleteRequest(
     val name: String,
     val running: Boolean,
-    val disks: List<VirshClient.DiskCandidate>? = null,
+    val candidates: VirshClient.DeletionCandidates? = null,
     val lookupError: String? = null,
 )
 
@@ -60,10 +60,17 @@ data class HostUiState(
     /** Shut-off VMs whose setup ("Customize configuration before install") isn't finished. */
     val pendingSetup: Set<String> = emptySet(),
     val error: String? = null,
+    /** The last poll failed: offer to try again. */
+    val canRetry: Boolean = false,
     val message: String? = null,
 )
 
-class HostViewModel(private val app: VirtManagerApp, val connectionId: String) : ViewModel() {
+class HostViewModel(
+    private val app: VirtManagerApp,
+    val connectionId: String,
+    private val connect: suspend (automatic: Boolean) -> VirshClient =
+        { app.connections.connect(connectionId, automatic = it).virsh },
+) : ViewModel() {
     private val _state = MutableStateFlow(HostUiState())
     val state = _state.asStateFlow()
 
@@ -75,23 +82,32 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
     private var pollFailed = false
     private var checkedInactive: Set<String>? = null
 
-    private suspend fun conn(): LiveConnection = app.connections.connect(connectionId)
+    /** [automatic] is true for what the user did not ask for, see [ConnectionManager.connect]. */
+    private suspend fun conn(automatic: Boolean = false): VirshClient = connect(automatic)
 
     init {
         viewModelScope.launch {
-            app.repository.get(connectionId)?.let { p ->
-                _state.update { it.copy(title = p.name, uri = p.displayUri) }
+            try {
+                app.repository.get(connectionId)?.let { p ->
+                    _state.update { it.copy(title = p.name, uri = p.displayUri) }
+                }
+            } catch (_: UnreadableDataException) {
+                // Polling can't connect either and shows the error.
             }
-            runCatching { conn().virsh.hostDetails() }
-                .onSuccess { d -> _state.update { it.copy(details = d) } }
+            loadDetails()
         }
+    }
+
+    private suspend fun loadDetails() {
+        runCatching { conn(automatic = true).hostDetails() }
+            .onSuccess { d -> _state.update { it.copy(details = d) } }
     }
 
     fun startPolling() {
         if (pollJob?.isActive == true) return
         pollJob = viewModelScope.launch {
             while (isActive) {
-                poll()
+                poll(automatic = true)
                 delay(2000)
             }
         }
@@ -106,10 +122,10 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
     // can't overwrite a newer one and the tracker doesn't see two samples a few ms apart.
     private val pollLock = Mutex()
 
-    private suspend fun poll() = pollLock.withLock {
+    private suspend fun poll(automatic: Boolean = false) = pollLock.withLock {
         try {
             val sentAt = System.nanoTime()
-            val snap = conn().virsh.pollHost()
+            val snap = conn(automatic).pollHost()
             val metrics = tracker.update(snap.domains, sentAt)
             snap.cpu?.let(cpuTracker::update)
             _state.update { s ->
@@ -125,14 +141,17 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
                     } ?: s.hostMemHistory,
                     // Clear only a polling error; an action's error stays until dismissed.
                     error = if (pollFailed) null else s.error,
+                    canRetry = false,
                 )
             }
+            // Back after a failure: what couldn't be loaded when the screen opened.
+            if (pollFailed && _state.value.details == null) loadDetails()
             pollFailed = false
         } catch (e: CancellationException) {
             throw e // the screen went away mid-poll: not an error to show
         } catch (t: Throwable) {
             pollFailed = true
-            _state.update { it.copy(loading = false, error = ConnectionManager.friendly(t)) }
+            _state.update { it.copy(loading = false, error = ConnectionManager.friendly(t), canRetry = true) }
             return@withLock
         }
         refreshPendingSetups()
@@ -147,11 +166,15 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
         val due = inactive != checkedInactive || pollCount++ % 15 == 0
         if (!due) return
         checkedInactive = inactive
-        runCatching { conn().virsh.pendingSetups(inactive.toList()) }
+        runCatching { conn(automatic = true).pendingSetups(inactive.toList()) }
             .onSuccess { pending -> _state.update { it.copy(pendingSetup = pending) } }
     }
 
-    fun refresh() = viewModelScope.launch { poll() }
+    /** The user's refresh or retry: connects even after a failure, then runs [then]. */
+    fun refresh(then: () -> Unit = {}) = viewModelScope.launch {
+        poll()
+        then()
+    }
 
     fun dismissError() = _state.update { it.copy(error = null) }
     fun dismissMessage() = _state.update { it.copy(message = null) }
@@ -164,9 +187,11 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
         action: suspend VirshClient.(String) -> Unit,
     ) {
         viewModelScope.launch {
+            // Guard: ignore a second action for a VM that is already busy.
+            if (name in _state.value.busy) return@launch
             _state.update { it.copy(busy = it.busy + name) }
             try {
-                conn().virsh.action(name)
+                conn().action(name)
                 _state.update { it.copy(message = successMessage) }
                 poll()
             } catch (t: Throwable) {
@@ -183,12 +208,12 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
         _state.update { it.copy(deleteRequest = DeleteRequest(domain.name, domain.state.isActive)) }
         viewModelScope.launch {
             val update: (DeleteRequest) -> DeleteRequest = try {
-                val disks = conn().virsh.deletionCandidates(domain.name)
-                ({ it.copy(disks = disks) })
+                val candidates = conn().deletionCandidates(domain.name)
+                ({ it.copy(candidates = candidates) })
             } catch (t: Throwable) {
                 // Still allow deleting the definition; the dialog says why no disks are offered.
                 val why = ConnectionManager.friendly(t)
-                ({ it.copy(disks = emptyList(), lookupError = why) })
+                ({ it.copy(candidates = VirshClient.DeletionCandidates(),lookupError = why) })
             }
             _state.update { s -> if (s.deleteRequest?.name == domain.name) s.copy(deleteRequest = update(s.deleteRequest)) else s }
         }
@@ -204,7 +229,7 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
             val name = request.name
             _state.update { it.copy(busy = it.busy + name) }
             try {
-                val report = conn().virsh.deleteDomain(name, deletePaths)
+                val report = conn().deleteDomain(name, deletePaths)
                 _state.update {
                     it.copy(
                         message = "Deleted $name",
@@ -225,7 +250,7 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
 
     fun loadNetworks() = viewModelScope.launch {
         try {
-            val v = conn().virsh
+            val v = conn(automatic = true)
             val list = v.networks().map { n -> n to runCatching { v.networkDetails(n.name) }.getOrNull() }
             _state.update { it.copy(networks = list) }
         } catch (t: Throwable) {
@@ -235,7 +260,7 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
 
     fun networkAction(name: String, action: suspend VirshClient.() -> Unit) = viewModelScope.launch {
         try {
-            conn().virsh.action()
+            conn().action()
         } catch (t: Throwable) {
             _state.update { it.copy(error = ConnectionManager.friendly(t)) }
         }
@@ -244,7 +269,7 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
 
     fun loadPools() = viewModelScope.launch {
         try {
-            val pools = conn().virsh.pools()
+            val pools = conn(automatic = true).pools()
             _state.update { it.copy(pools = pools) }
         } catch (t: Throwable) {
             _state.update { it.copy(pools = it.pools ?: emptyList(), error = ConnectionManager.friendly(t)) }
@@ -253,7 +278,7 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
 
     fun loadVolumes(pool: String) = viewModelScope.launch {
         try {
-            val vols = conn().virsh.volumes(pool)
+            val vols = conn(automatic = true).volumes(pool)
             _state.update { it.copy(volumes = it.volumes + (pool to vols)) }
         } catch (t: Throwable) {
             _state.update { it.copy(error = ConnectionManager.friendly(t)) }
@@ -262,7 +287,7 @@ class HostViewModel(private val app: VirtManagerApp, val connectionId: String) :
 
     fun poolAction(name: String, action: suspend VirshClient.() -> Unit) = viewModelScope.launch {
         try {
-            conn().virsh.action()
+            conn().action()
         } catch (t: Throwable) {
             _state.update { it.copy(error = ConnectionManager.friendly(t)) }
         }

@@ -6,6 +6,8 @@ import dev.virtmanager.android.libvirt.config.HostDevice
 import dev.virtmanager.android.libvirt.config.HostInventory
 import dev.virtmanager.android.libvirt.config.OsVariant
 import dev.virtmanager.android.libvirt.config.SnapshotRepair
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
 
 /**
  * A thin, typed wrapper around the `virsh` CLI executed on the remote host. This is the Android
@@ -305,9 +307,19 @@ class VirshClient(
      * metadata, NVRAM and TPM state), then delete each file in [deletePaths] through libvirt.
      * Files that libvirt doesn't manage, or that are in a stopped pool, are reported rather than
      * silently left behind.
+     *
+     * @throws VirshException if the VM can't be confirmed as off or gone; nothing is removed then.
      */
     suspend fun deleteDomain(name: String, deletePaths: List<String> = emptyList()): DeleteReport {
-        if (runCatching { domInfo(name).state.isActive }.getOrDefault(false)) runCatching { destroy(name) }
+        // undefine succeeds on a running VM too, and vol-delete would then remove disks in use.
+        if (!isOffOrGone(name)) {
+            try {
+                destroy(name)
+            } catch (e: VirshException) {
+                // It may have stopped by itself in the meantime.
+                if (!isOffOrGone(name)) throw e
+            }
+        }
         undefine(name)
         val deleted = mutableListOf<String>()
         val failed = mutableListOf<Pair<String, String>>()
@@ -315,24 +327,61 @@ class VirshClient(
         for (path in deletePaths.distinct()) {
             var r = runner.run(virshCommand(listOf("vol-delete", path)), null)
             // Snapshot overlays and memory files aren't pool volumes until the pool is refreshed.
-            if (!r.ok && !refreshed && fileExists(path)) {
+            if (!r.ok && !refreshed && fileState(path) != FileState.Missing) {
                 refreshed = true
                 refreshActivePools()
                 r = runner.run(virshCommand(listOf("vol-delete", path)), null)
             }
-            when {
-                r.ok -> deleted += path
-                !fileExists(path) -> Unit // already gone
-                else -> failed += path to cleanError(r.stderr).let { err ->
-                    if (err.contains("no storage vol", true) || err.contains("not found", true)) "not in an active storage pool" else err
-                }
+            if (r.ok) {
+                deleted += path
+                continue
+            }
+            val state = fileState(path)
+            if (state == FileState.Missing) continue // already gone
+            val reason = cleanError(r.stderr).let { err ->
+                if (err.contains("no storage vol", true) || err.contains("not found", true)) "not in an active storage pool" else err
+            }
+            failed += path to if (state is FileState.Unknown) {
+                "$reason\nCouldn't check whether the file still exists: ${state.reason}"
+            } else {
+                reason
             }
         }
         return DeleteReport(deleted, failed)
     }
 
-    private suspend fun fileExists(path: String): Boolean =
-        runner.run("test -e ${Shell.quote(path)}", null).ok
+    /**
+     * Whether the host says that the VM [name] is shut off, or no longer lists it.
+     *
+     * @throws VirshException if neither can be told.
+     */
+    private suspend fun isOffOrGone(name: String): Boolean =
+        try {
+            domInfo(name).state == DomainState.SHUTOFF
+        } catch (e: VirshException) {
+            val gone = runCatching { domainList().named(name) == null }.getOrDefault(false)
+            if (!gone) throw e
+            true
+        }
+
+    /** Whether a file is on the host, as far as the SSH user can tell. */
+    private sealed interface FileState {
+        data object Exists : FileState
+        data object Missing : FileState
+        data class Unknown(val reason: String) : FileState
+    }
+
+    /**
+     * Only "No such file or directory" means missing: the check also fails when the SSH user may
+     * not enter a parent folder, while libvirt and QEMU can still use the file.
+     */
+    private suspend fun fileState(path: String): FileState {
+        val r = runner.run("LC_ALL=C stat -L -- ${Shell.quote(path)}", null)
+        if (r.ok) return FileState.Exists
+        val error = r.stderr.trim()
+        return if (error.endsWith("No such file or directory")) FileState.Missing
+        else FileState.Unknown(error.ifEmpty { "stat failed with exit code ${r.exitCode}" })
+    }
 
     /**
      * Rescans the running storage pools, so that files made outside libvirt become volumes.
@@ -345,8 +394,11 @@ class VirshClient(
 
     /**
      * Removes the definition. Newer flags are dropped one step at a time for older libvirt, and
-     * after every failure we check whether the VM is actually gone (a later step can fail after
-     * the definition was removed).
+     * after any other failure we check whether the VM is actually gone (a later step can fail
+     * after the definition was removed).
+     *
+     * @throws VirshException with the error of `undefine` if it failed and the VM list doesn't
+     *   confirm that the VM is gone.
      */
     suspend fun undefine(name: String) {
         val flagSets = listOf(
@@ -361,13 +413,30 @@ class VirshClient(
         var lastError = "undefine failed"
         for (flags in flagSets) {
             val r = runner.run(virshCommand(listOf("undefine", dom) + flags), null)
-            if (r.ok || !isDefined(dom)) return
+            if (r.ok) return
             lastError = cleanError(r.stderr.ifBlank { r.stdout })
             val unsupported = lastError.contains("doesn't support option", true) || lastError.contains("unsupported flags", true) ||
                 lastError.contains("unknown option", true)
-            if (!unsupported) throw VirshException(lastError)
+            if (!unsupported) {
+                if (isConfirmedGone(dom)) return
+                throw VirshException(lastError)
+            }
         }
         throw VirshException(lastError)
+    }
+
+    /**
+     * Whether the VM list can be read and has no VM that [dom], an argument from [domainArg],
+     * could mean.
+     */
+    private suspend fun isConfirmedGone(dom: String): Boolean {
+        val domains = try {
+            domainList()
+        } catch (e: VirshException) {
+            return false
+        }
+        // libvirt before 7.0 pads the names in the list (see domainList).
+        return domains.none { it.uuid.equals(dom, ignoreCase = true) || it.name == dom || it.name.trimEnd() == dom }
     }
 
     suspend fun exists(name: String): Boolean {
@@ -393,40 +462,82 @@ class VirshClient(
     }
 
     /**
-     * The VM's own disk images (never CD-ROM or floppy media such as install ISOs), read from the
-     * saved configuration at the moment of asking, with the other VMs that use each one.
+     * Files of the VM whose paths couldn't be found: [name] is the disk's target and volume, or the
+     * snapshot they belong to, and [reason] says why, if known.
      */
-    suspend fun deletionCandidates(name: String): List<DiskCandidate> {
+    data class UnresolvedFiles(val name: String, val reason: String?)
+
+    /** What [deletionCandidates] found, and what it knows of but couldn't find. */
+    data class DeletionCandidates(
+        val disks: List<DiskCandidate> = emptyList(),
+        val unresolved: List<UnresolvedFiles> = emptyList(),
+    )
+
+    /**
+     * The VM's own disk images (never CD-ROM or floppy media such as install ISOs), read from the
+     * saved configuration at the moment of asking, with the other VMs that use each one. Disks and
+     * snapshots whose files can't be found are listed as unresolved.
+     */
+    suspend fun deletionCandidates(name: String): DeletionCandidates {
         val disks = Parsers.parseDomainXml(dumpXml(name, inactive = true)).disks
             .filter { it.device == "disk" && it.target != null && it.source != null && it.type in setOf("file", "block", "volume") }
         // A <source pool= volume=> disk is offered by its path, which is what vol-delete takes;
         // other VMs may refer to it either way.
+        val unresolved = mutableListOf<UnresolvedFiles>()
         val resolved = disks.mapNotNull { d ->
-            val path = if (d.type == "volume") volumePath(d.source!!) else d.source!!
-            path?.let { Triple(d.target!!, it, setOf(it, d.source)) }
+            try {
+                val path = if (d.type == "volume") volumePath(d.source!!) else d.source!!
+                Triple(d.target!!, path, setOf(path, d.source))
+            } catch (e: VirshException) {
+                unresolved += UnresolvedFiles("${d.target}: ${d.source}", e.message)
+                null
+            }
         }
-        // External snapshots leave the older images and memory files behind the current disk.
-        val diskTargets = resolved.map { it.first }.toSet()
+        // External snapshots leave the older images and memory files behind the current disk, also
+        // when that disk's own path is unknown.
+        val diskTargets = disks.map { it.target!! }.toSet()
         val dom = domainArg(name)
-        val snapshotNames = runCatching { virsh("snapshot-list", "--name", dom).lines().map { it.trim() }.filter { it.isNotEmpty() } }
-            .getOrDefault(emptyList())
-        val extra = snapshotFiles(dom, snapshotNames).flatMap { (snap, f) ->
-            (f.overlays + f.base).filterKeys { it in diskTargets }.map { (t, p) -> Triple(t, p, setOf(p)) } +
+        // A failed listing must reach the caller, or those files would be left behind unmentioned.
+        // Only a hypervisor driver without snapshot support means there are none.
+        val snapshotNames = try {
+            virsh("snapshot-list", "--name", dom).lines().map { it.trim() }.filter { it.isNotEmpty() }
+        } catch (e: VirshException) {
+            if (e.message?.contains("not supported by the connection driver", true) != true) throw e
+            emptyList()
+        }
+        val snapshots = snapshotFiles(dom, snapshotNames).toMutableMap()
+        // Reading them together doesn't tell why one failed, so ask for that one again.
+        for (snap in snapshotNames.filter { it !in snapshots }) {
+            try {
+                val xml = virsh("snapshot-dumpxml", dom, snap)
+                val files = runCatching { Parsers.parseSnapshotXml(xml) }.getOrNull()
+                if (files != null) snapshots[snap] = files else unresolved += UnresolvedFiles("snapshot $snap", "its XML couldn't be read")
+            } catch (e: VirshException) {
+                unresolved += UnresolvedFiles("snapshot $snap", e.message)
+            }
+        }
+        val extra = snapshots.flatMap { (snap, f) ->
+            (f.overlays.toList() + f.base.toList()).filter { it.first in diskTargets }.map { (t, p) -> Triple(t, p, setOf(p)) } +
                 listOfNotNull(f.memory?.let { Triple("memory of $snap", it, setOf(it)) })
         }
         val all = (resolved + extra).distinctBy { it.second }
         val users = diskUsers(name, all.flatMap { it.third })
-        return all.map { (target, path, names) ->
+        val candidates = all.map { (target, path, names) ->
             val shared = names.flatMap { users.users[it].orEmpty() }.distinct()
             DiskCandidate(target, path, shared, users.unchecked - shared.toSet())
         }
+        return DeletionCandidates(candidates, unresolved)
     }
 
-    /** The file path of a volume given as "pool/volume", or null if it can't be found. */
-    private suspend fun volumePath(poolAndVolume: String): String? {
+    /**
+     * The file path of a volume given as "pool/volume".
+     *
+     * @throws VirshException if it can't be found.
+     */
+    private suspend fun volumePath(poolAndVolume: String): String {
         val pool = poolAndVolume.substringBefore('/')
         val vol = poolAndVolume.substringAfter('/')
-        return runCatching { virsh("vol-path", "--pool", pool, vol).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+        return virsh("vol-path", "--pool", pool, vol).trim().ifEmpty { throw VirshException("the host gave no path for it") }
     }
 
     /** The other VMs that use some of the paths given to [diskUsers]. */
@@ -796,10 +907,19 @@ class VirshClient(
         return m.contains("internal snapshot", true) && (m.contains("not supported", true) || m.contains("require", true))
     }
 
-    suspend fun revertSnapshot(name: String, snapshot: String) {
+    /** Returns why the CD-ROM repair after the revert failed, or null if it didn't. */
+    suspend fun revertSnapshot(name: String, snapshot: String): String? {
         virsh("snapshot-revert", domainArg(name), snapshot)
         // Best effort: a failed repair must not make the revert look failed.
-        runCatching { restoreSnapshotMedia(name, snapshot) }
+        return try {
+            val dom = domainArg(name)
+            repairSnapshotMedia(name, dom, snapshotXml(dom, snapshot))
+            null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            e.message ?: e.javaClass.simpleName
+        }
     }
 
     suspend fun deleteSnapshot(name: String, snapshot: String) {
@@ -815,7 +935,13 @@ class VirshClient(
      */
     suspend fun restoreSnapshotMedia(name: String, snapshot: String): Boolean {
         val dom = domainArg(name)
-        val snapXml = runCatching { virsh("snapshot-dumpxml", "--security-info", dom, snapshot) }.getOrNull() ?: return false
+        val snapXml = runCatching { snapshotXml(dom, snapshot) }.getOrNull() ?: return false
+        return repairSnapshotMedia(name, dom, snapXml)
+    }
+
+    private suspend fun snapshotXml(dom: String, snapshot: String) = virsh("snapshot-dumpxml", "--security-info", dom, snapshot)
+
+    private suspend fun repairSnapshotMedia(name: String, dom: String, snapXml: String): Boolean {
         var repaired = false
         SnapshotRepair.fixSnapshot(snapXml)?.let { fixed ->
             virsh("snapshot-create", dom, "/dev/stdin", "--redefine", stdin = fixed)
@@ -846,9 +972,19 @@ class VirshClient(
     suspend fun refreshPool(name: String) = virsh("pool-refresh", name)
     suspend fun deleteVolume(pool: String, volume: String) = virsh("vol-delete", "--pool", pool, volume)
 
+    /**
+     * Creates a volume and returns its path. If the path can't be read, the new volume is deleted
+     * again (best effort): the caller would not learn of it and so could not remove it.
+     */
     suspend fun createVolume(pool: String, name: String, sizeGiB: Int, format: String = "qcow2"): String {
+        // Outside the try: if this fails, the name may belong to a volume that was already there.
         virsh("vol-create-as", pool, name, "${sizeGiB}G", "--format", format)
-        return virsh("vol-path", "--pool", pool, name).trim()
+        return try {
+            virsh("vol-path", "--pool", pool, name).trim()
+        } catch (e: Throwable) {
+            withContext(NonCancellable) { runCatching { deleteVolume(pool, name) } }
+            throw e
+        }
     }
 
     /** A volume name based on [base] (e.g. "vm.qcow2") that doesn't exist in [pool] yet: vm.qcow2, vm-1.qcow2, ... */
@@ -946,9 +1082,16 @@ class VirshClient(
         runCatching { virsh("cpu-models", arch).lines().map { it.trim() }.filter { it.isNotEmpty() } }.getOrDefault(emptyList())
 
     /** All ISO images in active pools, used by the New VM wizard. */
-    suspend fun isoImages(): List<StorageVolume> =
+    suspend fun isoImages(onPoolError: (Throwable) -> Unit = {}): List<StorageVolume> =
         pools().filter { it.active }.flatMap { pool ->
-            runCatching { volumes(pool.name) }.getOrDefault(emptyList())
+            try {
+                volumes(pool.name)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                onPoolError(e) // the other pools are still searched
+                emptyList()
+            }
         }.filter { it.name.endsWith(".iso", ignoreCase = true) || it.path.endsWith(".iso", ignoreCase = true) }
 }
 

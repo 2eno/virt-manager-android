@@ -71,4 +71,60 @@ class MetricsTrackerTest {
         assertEquals(37.5, h.percent, 0.001)
         assertTrue(h.history.isNotEmpty())
     }
+
+    /** A VM whose disk and net counters both stand at [bytes]. */
+    private fun vm(name: String, bytes: Long) = stats(0, rx = bytes, rd = bytes).copy(name = name)
+
+    @Test fun historyIsScaledToTheDomainsOwnPeak() {
+        val alone = MetricsTracker()
+        val shared = MetricsTracker()
+        fun poll(sec: Long, quietBytes: Long, busyBytes: Long): Pair<DomainMetrics, DomainMetrics> {
+            val a = alone.update(listOf(vm("quiet", quietBytes)), sec * 1_000_000_000)
+            val s = shared.update(listOf(vm("quiet", quietBytes), vm("busy", busyBytes)), sec * 1_000_000_000)
+            return a.getValue("quiet") to s.getValue("quiet")
+        }
+        poll(0, quietBytes = 0, busyBytes = 0)
+        poll(1, quietBytes = 1_000, busyBytes = 10_000_000)
+        // The quiet VM now does half of its own earlier rate.
+        val (a, s) = poll(2, quietBytes = 1_500, busyBytes = 20_000_000)
+
+        val expected = 500 / (1_000 * 0.995)
+        assertEquals(expected, s.diskHistory.last().toDouble(), 0.001)
+        assertEquals(expected, s.netHistory.last().toDouble(), 0.001)
+        assertEquals(a.diskHistory.last(), s.diskHistory.last())
+        assertEquals(a.netHistory.last(), s.netHistory.last())
+    }
+
+    @Test fun peaksDecayOncePerPoll() {
+        val t = MetricsTracker()
+        var bytes = 0L
+        var sec = 0L
+        fun poll(rate: Long): Map<String, DomainMetrics> {
+            bytes += rate
+            return t.update(listOf(vm("a", bytes), vm("b", bytes)), sec++ * 1_000_000_000)
+        }
+        poll(0)
+        poll(10_000_000)
+        repeat(99) { poll(1_000_000) }
+        val m = poll(1_000_000)
+
+        // 100 polls after the burst, however many VMs are running.
+        val expected = 1_000_000 / (10_000_000 * Math.pow(0.995, 100.0))
+        for (name in listOf("a", "b")) {
+            assertEquals(expected, m.getValue(name).diskHistory.last().toDouble(), 0.001)
+            assertEquals(expected, m.getValue(name).netHistory.last().toDouble(), 0.001)
+        }
+    }
+
+    @Test fun removedDomainsLoseTheirPeaks() {
+        val t = MetricsTracker()
+        t.update(listOf(vm("vm", 0)), 0)
+        t.update(listOf(vm("vm", 10_000_000)), 1_000_000_000)
+        t.update(emptyList(), 2_000_000_000)
+        t.update(listOf(vm("vm", 0)), 3_000_000_000)
+        val m = t.update(listOf(vm("vm", 1_000)), 4_000_000_000).getValue("vm")
+
+        assertEquals(1.0, m.diskHistory.last().toDouble(), 0.001)
+        assertEquals(1.0, m.netHistory.last().toDouble(), 0.001)
+    }
 }
