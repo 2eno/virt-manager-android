@@ -126,7 +126,7 @@ class VirshClient(
 
     /** Whether libvirt can run KVM guests on this host (else only TCG emulation). */
     suspend fun supportsKvm(): Boolean =
-        runCatching { virsh("capabilities").contains("<domain type='kvm'") }.getOrDefault(true)
+        runSuspendCatching { virsh("capabilities").contains("<domain type='kvm'") }.getOrDefault(true)
 
     data class HostDetails(
         val hostname: String?,
@@ -231,7 +231,7 @@ class VirshClient(
         started.forEach { startNetwork(it) }
         start(name)
         // The first start is the installation beginning: the VM is no longer "being set up".
-        if (def.setupPending) runCatching { clearSetupMarker(name) }
+        if (def.setupPending) runSuspendCatching { clearSetupMarker(name) }
         return started
     }
 
@@ -243,7 +243,7 @@ class VirshClient(
         val def = Parsers.parseDomainXml(dumpXml(name, inactive = true))
         val paths = def.disks.filter { it.type == "file" }.mapNotNull { it.source }.filter { it.startsWith("/") }.distinct()
         if (paths.isEmpty()) return null
-        val (uid, gid) = runCatching { QemuAccess.qemuIdentity(virsh("capabilities"), def.domainType) }.getOrNull() ?: return null
+        val (uid, gid) = runSuspendCatching { QemuAccess.qemuIdentity(virsh("capabilities"), def.domainType) }.getOrNull() ?: return null
         val r = runner.run(QemuAccess.script(uid, paths), null)
         return if (r.ok) QemuAccess.parse(r.stdout, uid, gid) else null
     }
@@ -254,7 +254,7 @@ class VirshClient(
      */
     suspend fun qemuFileProblem(name: String, path: String): QemuAccess.FileProblem? {
         val def = Parsers.parseDomainXml(dumpXml(name, inactive = true))
-        val (uid, gid) = runCatching { QemuAccess.qemuIdentity(virsh("capabilities"), def.domainType) }.getOrNull() ?: return null
+        val (uid, gid) = runSuspendCatching { QemuAccess.qemuIdentity(virsh("capabilities"), def.domainType) }.getOrNull() ?: return null
         val ids = runner.run("u=\$(getent passwd $uid | cut -d: -f1); echo \"\$u\"; [ -n \"\$u\" ] && id -G \"\$u\"", null).stdout.lines()
         val user = ids.getOrNull(0)?.trim()?.ifEmpty { null } ?: uid.toString()
         val gids = ids.getOrNull(1).orEmpty().split(' ').mapNotNull { it.trim().toIntOrNull() }.toSet() + gid
@@ -359,7 +359,7 @@ class VirshClient(
         try {
             domInfo(name).state == DomainState.SHUTOFF
         } catch (e: VirshException) {
-            val gone = runCatching { domainList().named(name) == null }.getOrDefault(false)
+            val gone = runSuspendCatching { domainList().named(name) == null }.getOrDefault(false)
             if (!gone) throw e
             true
         }
@@ -388,8 +388,8 @@ class VirshClient(
      * libvirt stops a pool whose rescan fails; the other pools are rescanned all the same.
      */
     private suspend fun refreshActivePools() {
-        val active = runCatching { pools().filter { it.active } }.getOrDefault(emptyList())
-        for (pool in active) runCatching { refreshPool(pool.name) }
+        val active = runSuspendCatching { pools().filter { it.active } }.getOrDefault(emptyList())
+        for (pool in active) runSuspendCatching { refreshPool(pool.name) }
     }
 
     /**
@@ -440,7 +440,7 @@ class VirshClient(
     }
 
     suspend fun exists(name: String): Boolean {
-        val dom = runCatching { domainArgs(listOf(name)).single() }.getOrNull() ?: return false
+        val dom = runSuspendCatching { domainArgs(listOf(name)).single() }.getOrNull() ?: return false
         return isDefined(dom)
     }
 
@@ -773,7 +773,7 @@ class VirshClient(
     suspend fun consoleCommand(name: String): String = virshCommand(listOf("console", "--force", domainArg(name)))
 
     suspend fun vncDisplay(name: String): String? =
-        runCatching { virsh("vncdisplay", domainArg(name)).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
+        runSuspendCatching { virsh("vncdisplay", domainArg(name)).trim() }.getOrNull()?.takeIf { it.isNotEmpty() }
 
     suspend fun changeMedia(name: String, target: String, isoPath: String?) {
         val dom = domainArg(name)
@@ -785,7 +785,7 @@ class VirshClient(
 
     suspend fun snapshots(name: String): List<Snapshot> {
         val dom = domainArg(name)
-        val current = runCatching { virsh("snapshot-current", "--name", dom).trim() }.getOrNull()
+        val current = runSuspendCatching { virsh("snapshot-current", "--name", dom).trim() }.getOrNull()
         val list = Parsers.parseSnapshotList(virshTable("snapshot-list", dom), current)
         val files = snapshotFiles(dom, list.map { it.name })
         return list.map { s -> s.copy(external = files[s.name]?.external == true) }
@@ -842,7 +842,7 @@ class VirshClient(
                     "Reverting them needs libvirt 9.9.0 or later.",
             )
         }
-        val running = runCatching { domInfo(name).state.isActive }.getOrDefault(false)
+        val running = runSuspendCatching { domInfo(name).state.isActive }.getOrDefault(false)
         if (running) {
             try {
                 virsh(*externalSnapshotArgs(base, def, name, snapshot, withMemory = true).toTypedArray())
@@ -935,7 +935,7 @@ class VirshClient(
      */
     suspend fun restoreSnapshotMedia(name: String, snapshot: String): Boolean {
         val dom = domainArg(name)
-        val snapXml = runCatching { snapshotXml(dom, snapshot) }.getOrNull() ?: return false
+        val snapXml = runSuspendCatching { snapshotXml(dom, snapshot) }.getOrNull() ?: return false
         return repairSnapshotMedia(name, dom, snapXml)
     }
 
@@ -989,7 +989,7 @@ class VirshClient(
 
     /** A volume name based on [base] (e.g. "vm.qcow2") that doesn't exist in [pool] yet: vm.qcow2, vm-1.qcow2, ... */
     suspend fun uniqueVolumeName(pool: String, base: String): String {
-        val taken = runCatching { volumes(pool).map { it.name }.toSet() }.getOrDefault(emptySet())
+        val taken = runSuspendCatching { volumes(pool).map { it.name }.toSet() }.getOrDefault(emptySet())
         if (base !in taken) return base
         val stem = base.substringBeforeLast('.')
         val ext = base.substringAfterLast('.', "").let { if (it.isEmpty()) "" else ".$it" }
@@ -1039,7 +1039,7 @@ class VirshClient(
      */
     suspend fun hostDevices(type: String): List<HostDevice> {
         val cap = if (type == "usb") "usb_device" else "pci"
-        val listed = runCatching { virsh("nodedev-list", "--cap", cap).lines().map { it.trim() }.filter { it.isNotEmpty() } }
+        val listed = runSuspendCatching { virsh("nodedev-list", "--cap", cap).lines().map { it.trim() }.filter { it.isNotEmpty() } }
         val names = listed.getOrDefault(emptyList())
         val xmls = if (names.isEmpty()) emptyList() else script(names.map { listOf("nodedev-dumpxml", it) })
         val fromLibvirt = names.zip(xmls).map { (name, xml) ->
@@ -1070,7 +1070,7 @@ class VirshClient(
     }
 
     /** Hypervisor capabilities for a VM like [config] (virt type, arch and machine). */
-    suspend fun domainCapabilities(config: DomainConfig): DomainCapabilities = runCatching {
+    suspend fun domainCapabilities(config: DomainConfig): DomainCapabilities = runSuspendCatching {
         val args = mutableListOf("domcapabilities")
         config.domainType?.let { args += listOf("--virttype", it) }
         config.arch?.let { args += listOf("--arch", it) }
@@ -1079,7 +1079,7 @@ class VirshClient(
     }.getOrDefault(DomainCapabilities.UNKNOWN)
 
     suspend fun cpuModels(arch: String): List<String> =
-        runCatching { virsh("cpu-models", arch).lines().map { it.trim() }.filter { it.isNotEmpty() } }.getOrDefault(emptyList())
+        runSuspendCatching { virsh("cpu-models", arch).lines().map { it.trim() }.filter { it.isNotEmpty() } }.getOrDefault(emptyList())
 
     /** All ISO images in active pools, used by the New VM wizard. */
     suspend fun isoImages(onPoolError: (Throwable) -> Unit = {}): List<StorageVolume> =

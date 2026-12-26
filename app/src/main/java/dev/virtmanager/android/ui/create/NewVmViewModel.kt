@@ -13,6 +13,7 @@ import dev.virtmanager.android.libvirt.VirshClient
 import dev.virtmanager.android.libvirt.VirtualNetwork
 import dev.virtmanager.android.libvirt.config.DomainCapabilities
 import dev.virtmanager.android.libvirt.OsFamily
+import dev.virtmanager.android.libvirt.runSuspendCatching
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -84,15 +85,15 @@ class NewVmViewModel(
                 val isos = listOrReport({ isoError = it }) {
                     v.isoImages { isoError = ConnectionManager.friendly(it) }
                 }
-                val libvirtBridges = nets.mapNotNull { n -> runCatching { v.networkDetails(n.name).bridge }.getOrNull() }.toSet()
-                val bridges = runCatching { v.hostBridges(libvirtBridges) }.getOrNull()
+                val libvirtBridges = nets.mapNotNull { n -> runSuspendCatching { v.networkDetails(n.name).bridge }.getOrNull() }.toSet()
+                val bridges = runSuspendCatching { v.hostBridges(libvirtBridges) }.getOrNull()
                 val virtType = if (v.supportsKvm()) "kvm" else "qemu"
-                val caps = runCatching {
+                val caps = runSuspendCatching {
                     DomainCapabilities.parse(v.virsh("domcapabilities", "--virttype", virtType))
                 }.getOrNull()
                 val tpm = caps?.values("tpm", "backendModel")?.contains("emulator") == true
                 val session = details.uri?.endsWith("/session") == true
-                val names = runCatching { v.pollHost().domains.map { it.name }.toSet() }.getOrDefault(emptySet())
+                val names = runSuspendCatching { v.pollHost().domains.map { it.name }.toSet() }.getOrDefault(emptySet())
                 _env.update {
                     it.copy(
                         loading = false,
@@ -178,7 +179,7 @@ class NewVmViewModel(
                 ),
             )
         } catch (t: Throwable) {
-            createdVolume?.let { (p, vol) -> runCatching { v.deleteVolume(p, vol) } }
+            createdVolume?.let { (p, vol) -> runSuspendCatching { v.deleteVolume(p, vol) } }
             _env.update { it.copy(progress = null, error = ConnectionManager.friendly(t)) }
             return
         }

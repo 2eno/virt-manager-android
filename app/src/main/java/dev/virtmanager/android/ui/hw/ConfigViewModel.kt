@@ -14,6 +14,7 @@ import dev.virtmanager.android.libvirt.VirshException
 import dev.virtmanager.android.libvirt.VirtualNetwork
 import dev.virtmanager.android.libvirt.config.DeviceSettings
 import dev.virtmanager.android.libvirt.config.DiskSettings
+import dev.virtmanager.android.libvirt.runSuspendCatching
 import dev.virtmanager.android.libvirt.config.DomainCapabilities
 import dev.virtmanager.android.libvirt.config.DomainConfig
 import dev.virtmanager.android.libvirt.config.HostDevice
@@ -96,7 +97,7 @@ class ConfigViewModel(
 
     private suspend fun load(v: VirshClient) {
         val cfg = v.inactiveConfig(name)
-        val info = runCatching { v.domInfo(name) }.getOrNull()
+        val info = runSuspendCatching { v.domInfo(name) }.getOrNull()
         val caps = if (_state.value.caps === DomainCapabilities.UNKNOWN) v.domainCapabilities(cfg) else _state.value.caps
         _state.update {
             it.copy(
@@ -225,14 +226,14 @@ class ConfigViewModel(
 
     fun loadNetworks() = loadOnce(_state.value.networks) { v ->
         val nets = v.networks()
-        val own = nets.mapNotNull { n -> runCatching { v.networkDetails(n.name).bridge }.getOrNull() }.toSet()
+        val own = nets.mapNotNull { n -> runSuspendCatching { v.networkDetails(n.name).bridge }.getOrNull() }.toSet()
         _state.update { it.copy(networks = nets, bridges = v.hostBridges(own)) }
     }
 
     fun loadPools() = loadOnce(_state.value.pools) { v -> _state.update { it.copy(pools = v.pools().filter { p -> p.active }) } }
 
     fun loadVolumes(pool: String) = viewModelScope.launch {
-        runCatching { virsh().volumes(pool) }
+        runSuspendCatching { virsh().volumes(pool) }
             .onSuccess { vols -> _state.update { it.copy(volumes = it.volumes + (pool to vols)) } }
             .onFailure { t -> _state.update { it.copy(error = ConnectionManager.friendly(t)) } }
     }
