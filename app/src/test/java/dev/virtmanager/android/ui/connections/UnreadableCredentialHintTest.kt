@@ -85,7 +85,10 @@ class UnreadableCredentialHintTest {
         }
         field("Display name (optional)").performTextReplacement("renamed")
         compose.onNodeWithText("Save").performClick()
-        compose.waitUntil(10_000) { done }
+        compose.waitUntil(10_000) {
+            compose.waitForIdle() // runs what the form posted to the main looper
+            done
+        }
         assertEquals(passwordProfile.copy(name = "renamed"), runBlocking { app.repository.get(passwordProfile.id) })
     }
 }
