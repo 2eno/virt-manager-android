@@ -137,6 +137,8 @@ class NewVmViewModel(
     fun create(spec: NewVmSpec, diskGiB: Int?, pool: String?, start: Boolean, customize: Boolean) {
         // Set before launching: a second tap during a slow host call must not start a second creation.
         if (_env.value.progress != null || _env.value.created != null) return
+        // The spec was built from lists a retry is about to replace, e.g. without the default network.
+        if (_env.value.loading) return
         _env.update { it.copy(progress = "Preparing…", error = null) }
         viewModelScope.launch {
             // Leaving the screen must not stop creation half-way (a disk without a VM, or a rollback

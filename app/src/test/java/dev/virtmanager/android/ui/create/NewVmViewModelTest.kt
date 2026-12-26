@@ -160,6 +160,26 @@ class NewVmViewModelTest {
         assertFalse(vm.env.value.loading)
     }
 
+    @Test fun createWhileARetryIsLoadingIsIgnored() {
+        host.failing += "net-list"
+        assertEquals("permission denied", vm.env.value.networkError)
+
+        host.failing.clear()
+        val gate = CompletableDeferred<Unit>().also { connectGate = it }
+        retry()
+        create()
+        gate.complete(Unit)
+        idle()
+        assertEquals(host.commands.toString(), 0, host.count("vol-create-as"))
+        assertEquals(host.commands.toString(), 0, host.count(" define "))
+        assertNull(vm.env.value.created)
+        assertNull(vm.env.value.networkError)
+
+        create()
+        idle()
+        assertCreatedOnce()
+    }
+
     @Test fun aFailedNetworkListIsShown() {
         host.failing += "net-list"
         assertEquals("permission denied", vm.env.value.networkError)

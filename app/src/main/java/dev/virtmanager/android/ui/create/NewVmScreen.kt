@@ -135,7 +135,7 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
     val stepValid = when (step) {
         0 -> name.isNotBlank() && nameError == null
         2 -> !createDisk || pool != null
-        3 -> network?.startsWith("br:") != true || bridgeError == null
+        3 -> !network.startsWith("br:") || bridgeError == null
         else -> true
     }
 
@@ -149,8 +149,8 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
         network = when {
             network == "none" -> NetworkSource.None
             network == "user" -> NetworkSource.User
-            network?.startsWith("br:") == true -> NetworkSource.Bridge(bridge.trim())
-            network?.startsWith("net:") == true -> NetworkSource.Virtual(network.removePrefix("net:"))
+            network.startsWith("br:") -> NetworkSource.Bridge(bridge.trim())
+            network.startsWith("net:") -> NetworkSource.Virtual(network.removePrefix("net:"))
             else -> NetworkSource.None
         },
         osFamily = os,
@@ -190,7 +190,7 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
                             onClick = {
                                 vm.create(buildSpec(), if (createDisk) diskGiB.roundToInt() else null, pool, startAfter, customize)
                             },
-                            enabled = env.progress == null && stepValid,
+                            enabled = env.progress == null && !env.loading && stepValid,
                             modifier = Modifier.weight(1f),
                         ) { Text(if (customize) "Customize" else "Create") }
                     }
@@ -325,9 +325,9 @@ fun NewVmScreen(connectionId: String, onDone: (Created?) -> Unit) {
                                     bridges.isEmpty() -> "No bridges found on the host"
                                     else -> "Host bridges: ${bridges.joinToString()}"
                                 },
-                                network?.startsWith("br:") == true,
+                                network.startsWith("br:"),
                             ) { pickedNetwork = "br:" }
-                            if (network?.startsWith("br:") == true) {
+                            if (network.startsWith("br:")) {
                                 if (!bridges.isNullOrEmpty()) {
                                     Row(
                                         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
