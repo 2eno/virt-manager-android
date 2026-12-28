@@ -19,8 +19,8 @@ import kotlin.concurrent.thread
 
 /**
  * A small RFB (VNC) 3.3/3.7/3.8 client. Supports None and VNC authentication and the Raw,
- * CopyRect, Hextile, ZRLE and DesktopSize encodings, which is everything QEMU needs. The connection is expected
- * to run over an SSH channel ([Transport]); a plain socket is used in tests.
+ * CopyRect, Hextile, ZRLE and DesktopSize encodings, which is everything QEMU needs. The
+ * connection is expected to run over an SSH channel ([Transport]); a plain socket is used in tests.
  */
 class RfbClient(
     private val openTransport: () -> Transport,
@@ -408,28 +408,38 @@ class RfbClient(
 
     /** One persistent zlib stream per connection (RFC 6143, section 7.7.6). */
     private val zrleInflater = java.util.zip.Inflater()
-    private var zrleBuffer = ByteArray(0)
+    private val zrleChunk = ByteArray(16 * 1024)
 
-    /** Inflated bytes of the current rectangle, produced only as the decoder asks for them. */
-    private inner class ZrleStream : InputStream() {
+    /**
+     * Inflated bytes of the current rectangle, produced only as the decoder asks for them. The
+     * [left] compressed bytes are read from the connection in chunks, never held as a whole.
+     */
+    private inner class ZrleStream(private var left: Int) : InputStream() {
         private val buf = ByteArray(16 * 1024)
         private var pos = 0
         private var limit = 0
 
         private fun fillBuf(): Boolean {
             if (pos < limit) return true
-            val n = try {
-                zrleInflater.inflate(buf)
-            } catch (e: java.util.zip.DataFormatException) {
-                throw IOException("The VNC server sent corrupt ZRLE data")
-            }
-            if (n == 0) {
+            var n = inflate()
+            while (n == 0) {
                 if (zrleInflater.needsDictionary()) throw IOException("The VNC server sent corrupt ZRLE data")
-                return false
+                if (zrleInflater.finished() || !zrleInflater.needsInput() || left == 0) return false
+                val chunk = minOf(left, zrleChunk.size)
+                input.readFully(zrleChunk, 0, chunk)
+                left -= chunk
+                zrleInflater.setInput(zrleChunk, 0, chunk)
+                n = inflate()
             }
             pos = 0
             limit = n
             return true
+        }
+
+        private fun inflate(): Int = try {
+            zrleInflater.inflate(buf)
+        } catch (e: java.util.zip.DataFormatException) {
+            throw IOException("The VNC server sent corrupt ZRLE data", e)
         }
 
         override fun read(): Int {
@@ -446,18 +456,21 @@ class RfbClient(
             return n
         }
 
-        /** True if bytes are left after the rectangle was decoded. */
-        fun hasLeftover(): Boolean = pos < limit || (zrleInflater.inflate(buf).also { pos = 0; limit = it } > 0)
+        /**
+         * True if bytes are left after the rectangle was decoded. If not, all its compressed bytes
+         * have been read and the connection is at the next rectangle or message.
+         */
+        fun hasLeftover(): Boolean = fillBuf() || left > 0 || zrleInflater.remaining > 0
     }
 
     private fun readZrle(x: Int, y: Int, w: Int, h: Int) {
         val len = input.readInt()
-        if (len < 0 || len > MAX_ZRLE_COMPRESSED) throw IOException("The VNC server sent an oversized ZRLE rectangle ($len bytes)")
         checkRect(x, y, w, h, "ZRLE")
-        if (zrleBuffer.size < len) zrleBuffer = ByteArray(len)
-        input.readFully(zrleBuffer, 0, len)
-        zrleInflater.setInput(zrleBuffer, 0, len)
-        val stream = ZrleStream()
+        // The least compact tile type takes 4 bytes per pixel (runs of a single pixel).
+        if (len < 0 || len > w.toLong() * h * 4 + ZRLE_LENGTH_MARGIN) {
+            throw IOException("The VNC server sent an oversized ZRLE rectangle ($len bytes)")
+        }
+        val stream = ZrleStream(len)
         val src = DataInputStream(stream)
         for (ty in y until y + h step 64) {
             val th = minOf(64, y + h - ty)
@@ -508,9 +521,10 @@ class RfbClient(
                     while (true) {
                         val b = src.readUnsignedByte()
                         run += b
+                        // Checked per byte: the server decides how long this goes on, and run could overflow.
+                        if (run > count - i) throw IOException("The VNC server sent a ZRLE run past the end of its tile")
                         if (b != 255) break
                     }
-                    if (run > count - i) throw IOException("The VNC server sent a ZRLE run past the end of its tile")
                     java.util.Arrays.fill(pixels, i, i + run, color)
                     i += run
                 }
@@ -630,8 +644,8 @@ class RfbClient(
         const val ENC_COPY_RECT = 1
         const val ENC_HEXTILE = 5
         const val ENC_ZRLE = 16
-        /** Cap on the compressed length of one ZRLE rectangle (the length is server-controlled). */
-        const val MAX_ZRLE_COMPRESSED = 16 * 1024 * 1024
+        /** Allowed on top of a ZRLE rectangle's pixel data for tile headers, palettes and zlib framing. */
+        private const val ZRLE_LENGTH_MARGIN = 64 * 1024
         const val ENC_DESKTOP_SIZE = -223
 
         const val BUTTON_LEFT = 1

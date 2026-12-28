@@ -101,8 +101,9 @@ class RfbHostileServerTest {
 
     private fun zlib(deflater: java.util.zip.Deflater, data: ByteArray): ByteArray {
         deflater.setInput(data)
-        val out = ByteArray(1024)
+        val out = ByteArray(data.size + data.size / 100 + 1024)
         val n = deflater.deflate(out, 0, out.size, java.util.zip.Deflater.SYNC_FLUSH)
+        check(n < out.size)
         return out.copyOf(n)
     }
 
@@ -146,7 +147,7 @@ class RfbHostileServerTest {
 
     @Test fun truncatedHextileTileIsAnIOException() {
         val r = play { update(0, 0, 4, 2, 5) { writeByte(1); px(1, 2, 3) } }
-        assertTrue(r.error.toString(), r.error is java.io.IOException)
+        assertTrue(r.error.toString(), r.error is java.io.EOFException)
     }
 
     @Test fun zrleDecodesSolidPaletteAndRawTilesOnOnePersistentStream() {
@@ -181,8 +182,36 @@ class RfbHostileServerTest {
         assertEquals(listOf(a, a, a, a, b, b, b, b), r.pixels.toList())
     }
 
-    @Test fun oversizedZrleLengthIsRefusedWithoutAllocatingIt() {
-        assertClean(play { update(0, 0, 4, 2, 16) { writeInt(RfbClient.MAX_ZRLE_COMPRESSED + 1) } }, "oversized ZRLE")
+    @Test fun largeIncompressibleZrleRectDecodesAndTheSessionGoesOn() {
+        val side = 2400
+        val rnd = java.util.Random(56)
+        val want = IntArray(side * side)
+        val tiles = ByteArrayOutputStream()
+        for (ty in 0 until side step 64) for (tx in 0 until side step 64) {
+            tiles.write(0) // raw tile
+            for (y in ty until minOf(ty + 64, side)) for (x in tx until minOf(tx + 64, side)) {
+                val c = rnd.nextInt() or (0xFF shl 24)
+                want[y * side + x] = c
+                tiles.write(c); tiles.write(c shr 8); tiles.write(c shr 16)
+            }
+        }
+        val d = java.util.zip.Deflater(java.util.zip.Deflater.NO_COMPRESSION)
+        val big = zlib(d, tiles.toByteArray())
+        assertTrue("${big.size}", big.size > 16 * 1024 * 1024)
+        val solid = zlib(d, byteArrayOf(1, 7, 8, 9))
+        val r = play(width = side, height = side) {
+            update(0, 0, side, side, 16) { writeInt(big.size); write(big) }
+            update(0, 0, 1, 1, 16) { writeInt(solid.size); write(solid) }
+        }
+        assertTrue(r.error.toString(), r.error is java.io.EOFException)
+        want[0] = argb(9, 8, 7)
+        assertTrue(want.contentEquals(r.pixels))
+    }
+
+    @Test fun oversizedZrleLengthIsRefused() {
+        // Far more than a 4x2 rectangle can need.
+        assertClean(play { update(0, 0, 4, 2, 16) { writeInt(1024 * 1024) } }, "oversized ZRLE")
+        assertClean(play { update(0, 0, 4, 2, 16) { writeInt(Int.MAX_VALUE) } }, "oversized ZRLE")
         assertClean(play { update(0, 0, 4, 2, 16) { writeInt(-1) } }, "oversized ZRLE")
     }
 
@@ -202,6 +231,24 @@ class RfbHostileServerTest {
     @Test fun zrleRunPastTheEndOfItsTileIsRefused() {
         val z = zlib(java.util.zip.Deflater(), byteArrayOf(128.toByte(), 1, 2, 3, 9)) // run of 10 > 8
         assertClean(play { update(0, 0, 4, 2, 16) { writeInt(z.size); write(z) } }, "past the end")
+    }
+
+    @Test fun endlessZrleRunIsRefusedAsSoonAsItLeavesItsTile() {
+        // No terminating byte: a decoder that reads the whole run first reports truncated data.
+        val z = zlib(java.util.zip.Deflater(), byteArrayOf(128.toByte(), 1, 2, 3, -1, -1, -1, -1, -1))
+        assertClean(play { update(0, 0, 4, 2, 16) { writeInt(z.size); write(z) } }, "past the end")
+    }
+
+    @Test fun trailingZrleDataIsRefused() {
+        val z = zlib(java.util.zip.Deflater(), byteArrayOf(1, 7, 8, 9, 0))
+        assertClean(play { update(0, 0, 4, 2, 16) { writeInt(z.size); write(z) } }, "trailing ZRLE")
+    }
+
+    @Test fun corruptTrailingZrleDataIsAnIOException() {
+        // 65x84 in four raw tiles is 4 + 65 * 84 * 3 = 16384 bytes, exactly one inflate buffer, so the
+        // extra byte and the invalid block type (0x07) are only seen by the check for trailing data.
+        val z = zlib(java.util.zip.Deflater(), ByteArray(16384 + 1)) + 0x07
+        assertClean(play(width = 65, height = 84) { update(0, 0, 65, 84, 16) { writeInt(z.size); write(z) } }, "corrupt ZRLE")
     }
 
     @Test fun overlongClipboardIsSkippedAndTheSessionGoesOn() {
