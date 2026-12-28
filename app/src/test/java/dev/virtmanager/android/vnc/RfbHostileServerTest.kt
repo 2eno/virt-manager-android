@@ -175,22 +175,25 @@ class RfbHostileServerTest {
         assertClean(r, "Unknown server message 42")
     }
 
-    /** Maximum colour-map count (65535 * 6 bytes) on a truncated stream ends the session with an IOException. */
+    /** Maximum colour-map count (65535 * 6 bytes) on a truncated stream ends the session with an EOFException. */
     @Test fun hugeColourMapCountThrowsIOException() {
         val r = play {
             writeByte(1); writeByte(0); writeShort(0); writeShort(-1)
         }
-        assertTrue(r.error is IOException)
+        assertTrue(r.error.toString(), r.error is java.io.EOFException)
     }
 
-    /** A stream whose skip() always returns 0 still gets its colour-map bytes consumed byte by byte. */
+    /**
+     * A stream whose skip() always returns 0 still gets its colour-map bytes consumed. The entries
+     * must exceed the client's 256 KiB read buffer, which otherwise skips them without asking the stream.
+     */
     @Test fun colourMapIsSkippedOnAStreamThatCannotSkip() {
         val r = play(noSkip = true) {
-            writeByte(1); writeByte(0); writeShort(0); writeShort(1)
-            write(ByteArray(6))
+            writeByte(1); writeByte(0); writeShort(0); writeShort(65535)
+            write(ByteArray(65535 * 6))
             writeByte(2)
         }
         assertEquals(1, r.bells.size)
-        assertTrue(r.error is java.io.EOFException)
+        assertTrue(r.error.toString(), r.error is java.io.EOFException)
     }
 }
