@@ -83,6 +83,7 @@ import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.virtmanager.android.ui.app
 import dev.virtmanager.android.ui.components.PasswordDialog
+import dev.virtmanager.android.ui.components.SecureWindow
 import dev.virtmanager.android.vnc.Keysyms
 import dev.virtmanager.android.vnc.RfbClient
 import kotlin.math.abs
@@ -94,6 +95,7 @@ private const val SENTINEL = "  "
 @Composable
 fun VncScreen(connectionId: String, vmName: String, onBack: () -> Unit) {
     val app = app()
+    SecureWindow()
     val vm: VncViewModel = viewModel(key = "vnc-$connectionId-$vmName") { VncViewModel(app, connectionId, vmName) }
     val state by vm.state.collectAsState()
     val client = vm.client

@@ -79,6 +79,7 @@ import dev.virtmanager.android.data.isUnreadable
 import dev.virtmanager.android.ssh.SshCrypto
 import dev.virtmanager.android.ui.app
 import dev.virtmanager.android.ui.components.ErrorBanner
+import dev.virtmanager.android.ui.components.SecureWindow
 import dev.virtmanager.android.ui.theme.MonoStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -98,6 +99,7 @@ fun ConnectionEditScreen(connectionId: String?, onDone: () -> Unit) {
     val app = app()
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
+    SecureWindow()
 
     var loaded by remember { mutableStateOf(connectionId == null) }
     var original by remember { mutableStateOf<ConnectionProfile?>(null) }
