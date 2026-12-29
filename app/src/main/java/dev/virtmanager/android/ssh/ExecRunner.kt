@@ -13,6 +13,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
 
 /** An SSH "exec" channel that runs one command, reduced to what [ExecRunner] needs. */
 internal interface ExecChannel {
@@ -105,12 +106,74 @@ class CommandTimeoutException(val timeoutMs: Long) : IOException(
     "The host didn't finish the command within ${duration(timeoutMs)}.",
 )
 
+/**
+ * A command wrote more than [limit] bytes to its [stream] ("stdout" or "stderr"). Its channel was
+ * closed and the output dropped, so a runaway host can't exhaust the app's memory.
+ */
+class OutputLimitExceededException(val stream: String, val limit: Long) : IOException(
+    "The command was stopped: its $stream exceeded the limit of ${size(limit)}.",
+)
+
+/** Default caps on the output one command may produce, per stream. */
+internal const val MAX_STDOUT_BYTES = 16L * 1024 * 1024
+internal const val MAX_STDERR_BYTES = 1L * 1024 * 1024
+
+/**
+ * Reads [input] to its end, keeping at most [limit] bytes in memory.
+ *
+ * @throws OutputLimitExceededException as soon as more than [limit] bytes have arrived.
+ */
+internal fun readCapped(input: InputStream, limit: Long): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buffer = ByteArray(16 * 1024)
+    while (true) {
+        val n = input.read(buffer)
+        if (n < 0) return out.toByteArray()
+        if (out.size() + n.toLong() > limit) throw OutputLimitExceededException("stdout", limit)
+        out.write(buffer, 0, n)
+    }
+}
+
+/**
+ * Collects up to [limit] bytes. The first write beyond it is dropped, [exceeded] is set and
+ * [onExceeded] is called once; later writes are ignored. Never throws, as JSch calls it from its
+ * own reader thread.
+ */
+internal class CappedSink(private val limit: Long, private val onExceeded: () -> Unit) : OutputStream() {
+    private val data = ByteArrayOutputStream()
+    @Volatile var exceeded = false
+        private set
+
+    @Synchronized override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+
+    @Synchronized override fun write(b: ByteArray, off: Int, len: Int) {
+        if (exceeded) return
+        if (data.size() + len.toLong() > limit) {
+            exceeded = true
+            onExceeded()
+            return
+        }
+        data.write(b, off, len)
+    }
+
+    @Synchronized fun text(): String = data.toString(Charsets.UTF_8.name())
+}
+
+private fun size(bytes: Long): String =
+    if (bytes >= 1024 * 1024 && bytes % (1024 * 1024) == 0L) "${bytes / (1024 * 1024)} MiB" else "$bytes bytes"
+
 private fun duration(ms: Long): String = if (ms % 60_000 == 0L) "${ms / 60_000} min" else "$ms ms"
 
-internal class JschExecChannel(private val channel: ChannelExec, command: String) : ExecChannel {
+internal class JschExecChannel(
+    private val channel: ChannelExec,
+    command: String,
+    private val maxStdoutBytes: Long = MAX_STDOUT_BYTES,
+    private val maxStderrBytes: Long = MAX_STDERR_BYTES,
+) : ExecChannel {
     private enum class State { NEW, OPENING, OPEN, CLOSED }
 
-    private val stderr = ByteArrayOutputStream()
+    // Closing the channel ends start() or await(), which then reports the overflow.
+    private val stderr = CappedSink(maxStderrBytes) { close() }
     private val stdout: InputStream
     private var state = State.NEW // guarded by this
 
@@ -121,7 +184,14 @@ internal class JschExecChannel(private val channel: ChannelExec, command: String
         stdout = channel.inputStream
     }
 
-    override fun start(stdin: ByteArray?) {
+    /** Runs [block]; if stderr went over its cap meanwhile, throws that instead of its outcome. */
+    private inline fun <T> checkingStderr(block: () -> T): T {
+        val result = runCatching(block)
+        if (stderr.exceeded) throw OutputLimitExceededException("stderr", maxStderrBytes)
+        return result.getOrThrow()
+    }
+
+    override fun start(stdin: ByteArray?) = checkingStderr {
         val input = if (stdin != null) channel.outputStream else null
         synchronized(this) {
             if (state == State.CLOSED) throw IOException(STOPPED)
@@ -136,15 +206,20 @@ internal class JschExecChannel(private val channel: ChannelExec, command: String
             state = State.OPEN
         }
         input?.use { it.write(stdin!!); it.flush() }
+        Unit
     }
 
-    override fun await(): ExecResult {
-        val out = ByteArrayOutputStream()
+    override fun await(): ExecResult = checkingStderr {
         // Ends when the command has closed its stdout, or when close() closed the channel.
-        stdout.copyTo(out, 16 * 1024)
+        val out = try {
+            readCapped(stdout, maxStdoutBytes)
+        } catch (e: OutputLimitExceededException) {
+            close()
+            throw e
+        }
         // The exit status arrives just before the server closes the channel.
         while (!channel.isClosed) Thread.sleep(5)
-        return ExecResult(channel.exitStatus, out.toString(Charsets.UTF_8.name()), stderr.toString(Charsets.UTF_8.name()))
+        ExecResult(channel.exitStatus, String(out, Charsets.UTF_8), stderr.text())
     }
 
     override fun signal(name: String) {
