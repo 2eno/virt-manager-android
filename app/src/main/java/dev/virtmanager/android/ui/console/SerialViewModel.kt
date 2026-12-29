@@ -149,14 +149,16 @@ class SerialWriter(private val output: OutputStream) {
 
 /**
  * A deliberately tiny terminal model: tracks lines and a cursor column, understands CR, LF,
- * backspace and tabs, and drops ANSI escape sequences. Enough for boot logs, getty logins and
- * shells on a serial line without pulling in a full VT100 emulator.
+ * backspace, tabs and the ANSI erase sequences, and drops all other escape sequences. Enough for
+ * boot logs, getty logins and shells on a serial line without pulling in a full VT100 emulator.
  */
 class LineTerminal(private val maxLines: Int = 2000, private val maxColumns: Int = 1024) {
     private val lines = ArrayDeque<StringBuilder>().apply { add(StringBuilder()) }
     private var col = 0
-    private var escState = 0 // 0 none, 1 after ESC, 2 CSI, 3 OSC
+    private var escState = 0 // 0 none, 1 after ESC, 2 CSI, 3 OSC, 4 charset or line attribute
     private var escLength = 0
+    private val csiParams = StringBuilder() // bounded by MAX_ESCAPE
+    private var cursorHome = false // the last thing received was "cursor home"
 
     fun feed(text: String) {
         for (ch in text) {
@@ -165,28 +167,60 @@ class LineTerminal(private val maxLines: Int = 2000, private val maxColumns: Int
             when (escState) {
                 1 -> {
                     escLength = 0
+                    csiParams.setLength(0)
                     escState = when (ch) {
                         '[' -> 2
                         ']' -> 3
+                        '(', ')', '*', '+', '#' -> 4
                         else -> 0
                     }
                 }
                 2 -> if (ch in '@'..'~') {
                     escState = 0
-                    if (ch == 'K') { // erase to end of line
-                        val line = lines.last()
-                        if (col < line.length) line.setLength(col)
-                    } else if (ch == 'J') {
-                        clear()
-                    }
+                    csi(ch)
+                } else {
+                    csiParams.append(ch)
                 }
                 3 -> if (ch == '\u0007') escState = 0 else if (ch == '\u001b') escState = 1
+                4 -> escState = 0 // the one byte naming the charset or attribute
                 else -> handle(ch)
             }
         }
     }
 
+    private fun csi(final: Char) {
+        val params = csiParams.toString()
+        val mode = params.removePrefix("?").substringBefore(';').ifEmpty { "0" }.toIntOrNull()
+        when (final) {
+            'J' -> when (mode) {
+                // The cursor is always on the last line, so nothing is below it. From "cursor home"
+                // it is the whole screen: that is what `clear` sends on vt100, vt220 and linux.
+                0 -> if (cursorHome) clear() else eraseToEndOfLine()
+                1 -> eraseFromStartOfLine() // earlier lines are kept
+                2, 3 -> clear()
+            }
+            'K' -> when (mode) {
+                0 -> eraseToEndOfLine()
+                1 -> eraseFromStartOfLine()
+                2 -> lines.last().setLength(0)
+            }
+        }
+        cursorHome = (final == 'H' || final == 'f') && params.split(';').all { it == "" || it == "1" }
+    }
+
+    private fun eraseToEndOfLine() {
+        val line = lines.last()
+        if (col < line.length) line.setLength(col)
+    }
+
+    /** Blanks the line up to and including the cursor; the text after it stays in place. */
+    private fun eraseFromStartOfLine() {
+        val line = lines.last()
+        for (i in 0 until minOf(col + 1, line.length)) line.setCharAt(i, ' ')
+    }
+
     private fun handle(ch: Char) {
+        if (ch != '\u001b') cursorHome = false
         when (ch) {
             '\u001b' -> escState = 1
             '\n' -> newLine()

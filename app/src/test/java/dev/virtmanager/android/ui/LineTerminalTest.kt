@@ -44,4 +44,84 @@ class LineTerminalTest {
         t.feed("\u001b]0;title without end" + " ".repeat(300) + "\nlogin: ")
         assertEquals("login: ", t.snapshot().last())
     }
+
+    @Test fun eraseBelowKeepsEarlierLines() {
+        for (seq in listOf("\u001b[J", "\u001b[0J")) {
+            val t = LineTerminal()
+            t.feed("boot\r\nlog\r\nprompt old\rprompt ${seq}")
+            assertEquals(listOf("boot", "log", "prompt "), t.snapshot())
+        }
+    }
+
+    @Test fun eraseScreenClears() {
+        for (seq in listOf("\u001b[2J", "\u001b[3J")) {
+            val t = LineTerminal()
+            t.feed("boot\r\nlog${seq}new")
+            assertEquals(listOf("new"), t.snapshot())
+        }
+    }
+
+    // What `clear` and Ctrl+L send with TERM=vt100, vt220 or linux.
+    @Test fun eraseBelowFromHomeClears() {
+        for (home in listOf("\u001b[H", "\u001b[1;1H")) {
+            val t = LineTerminal()
+            t.feed("boot\r\nlog${home}\u001b[Jnew")
+            assertEquals(listOf("new"), t.snapshot())
+        }
+    }
+
+    @Test fun eraseBelowAfterTextOrOtherPositionKeepsEarlierLines() {
+        val t = LineTerminal()
+        t.feed("boot\r\n\u001b[Ha\u001b[J\u001b[5;1H\u001b[J")
+        assertEquals(listOf("boot", "a"), t.snapshot())
+    }
+
+    @Test fun eraseAboveKeepsEarlierLines() {
+        val t = LineTerminal()
+        t.feed("boot\r\nabcdef\rabc\u001b[1J")
+        assertEquals(listOf("boot", "    ef"), t.snapshot())
+    }
+
+    @Test fun eraseStartOfLine() {
+        val t = LineTerminal()
+        t.feed("boot\r\nabcdef\rabc\u001b[1K")
+        assertEquals(listOf("boot", "    ef"), t.snapshot())
+        t.feed("X")
+        assertEquals(listOf("boot", "   Xef"), t.snapshot())
+    }
+
+    @Test fun eraseStartOfLineBeyondItsEnd() {
+        val t = LineTerminal()
+        t.feed("ab\u001b[2K\u001b[1K\r\ncd\u001b[1K")
+        assertEquals(listOf("", "  "), t.snapshot())
+    }
+
+    @Test fun eraseWholeLineKeepsCursorColumn() {
+        val t = LineTerminal()
+        t.feed("boot\r\nabcdef\rabc\u001b[2K")
+        assertEquals(listOf("boot", ""), t.snapshot())
+        t.feed("X")
+        assertEquals(listOf("boot", "   X"), t.snapshot())
+    }
+
+    @Test fun charsetSequencesPrintNothing() {
+        for (seq in listOf("\u001b(B", "\u001b)0", "\u001b*B", "\u001b+B", "\u001b#8")) {
+            val t = LineTerminal()
+            t.feed("a${seq}b")
+            assertEquals(listOf("ab"), t.snapshot())
+        }
+    }
+
+    @Test fun charsetSequenceSplitAcrossChunks() {
+        val t = LineTerminal()
+        t.feed("a\u001b(")
+        t.feed("Bb")
+        assertEquals(listOf("ab"), t.snapshot())
+    }
+
+    @Test fun overlongCsiDoesNotHideLaterOutput() {
+        val t = LineTerminal()
+        t.feed("\u001b[" + "1;".repeat(200) + "\nlogin: ")
+        assertEquals("login: ", t.snapshot().last())
+    }
 }
