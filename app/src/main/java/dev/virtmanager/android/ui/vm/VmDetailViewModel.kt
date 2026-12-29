@@ -66,6 +66,8 @@ class VmDetailViewModel(
     initialName: String,
     notice: String? = null,
     customize: Boolean = false,
+    private val connect: suspend (automatic: Boolean) -> VirshClient =
+        { app.connections.connect(connectionId, automatic = it).virsh },
 ) : ViewModel() {
     private val _state = MutableStateFlow(VmUiState(initialName, error = notice, customizing = customize))
     val state = _state.asStateFlow()
@@ -77,8 +79,7 @@ class VmDetailViewModel(
     private var pollFailed = false
 
     /** [automatic] is true for what the user did not ask for, see [ConnectionManager.connect]. */
-    private suspend fun virsh(automatic: Boolean = false): VirshClient =
-        app.connections.connect(connectionId, automatic = automatic).virsh
+    private suspend fun virsh(automatic: Boolean = false): VirshClient = connect(automatic)
 
     init {
         reloadDefinition()
@@ -155,10 +156,18 @@ class VmDetailViewModel(
         }
     }
 
-    private fun run(label: String?, reload: Boolean = true, block: suspend VirshClient.() -> Unit) = viewModelScope.launch {
+    // Changes to the VM run in NonCancellable: leaving the page must not stop them half-way, as
+    // a started command finishes on the host anyway but the following steps would never be sent.
+    // Loads and polls stay cancellable.
+
+    private fun run(label: String?, reload: Boolean = true, block: suspend VirshClient.() -> Unit): Job {
         _state.update { it.copy(busy = true) }
+        return viewModelScope.launch { runSteps(label, reload, block) }
+    }
+
+    private suspend fun runSteps(label: String?, reload: Boolean, block: suspend VirshClient.() -> Unit) {
         try {
-            virsh().block()
+            withContext(NonCancellable) { virsh().block() }
             if (label != null) _state.update { it.copy(message = label) }
             poll(withInfo = true)
             if (reload) reloadDefinition()
@@ -225,17 +234,19 @@ class VmDetailViewModel(
     }
 
     /** Runs a snapshot action; [block] may return a message that replaces [label]. */
-    private fun snapshotOp(label: String, block: suspend VirshClient.() -> String?) = viewModelScope.launch {
+    private fun snapshotOp(label: String, block: suspend VirshClient.() -> String?): Job {
         _state.update { it.copy(busy = true) }
-        try {
-            val message = virsh().block() ?: label
-            _state.update { it.copy(message = message) }
-        } catch (t: Throwable) {
-            _state.update { it.copy(error = ConnectionManager.friendly(t)) }
-        } finally {
-            _state.update { it.copy(busy = false) }
-            loadSnapshots()
-            poll(withInfo = true)
+        return viewModelScope.launch {
+            try {
+                val message = withContext(NonCancellable) { virsh().block() } ?: label
+                _state.update { it.copy(message = message) }
+            } catch (t: Throwable) {
+                _state.update { it.copy(error = ConnectionManager.friendly(t)) }
+            } finally {
+                _state.update { it.copy(busy = false) }
+                loadSnapshots()
+                poll(withInfo = true)
+            }
         }
     }
 
@@ -250,25 +261,27 @@ class VmDetailViewModel(
     fun revertSnapshot(snap: String) = snapshotOp("Reverted to \"$snap\"") {
         revertSnapshot(name, snap)?.let { "Reverted to \"$snap\", but the CD-ROM settings could not be repaired: $it" }
     }
-    fun deleteSnapshot(snap: String) = viewModelScope.launch {
+    fun deleteSnapshot(snap: String): Job {
         _state.update { it.copy(busy = true) }
-        try {
-            virsh().deleteSnapshot(name, snap)
-            _state.update { it.copy(message = "Snapshot \"$snap\" deleted") }
-        } catch (t: Throwable) {
-            // A running VM merges an external snapshot itself (block-commit), which needs write
-            // access to the image below it; hosts with AppArmor only give QEMU read access to
-            // that one. Shut off, libvirt merges the files and it works.
-            val running = _state.value.stats?.state?.isActive == true
-            if (running && t.message?.contains("block-commit") == true) _state.update { it.copy(snapshotNeedsShutdown = snap) }
-            else {
-                _state.update { it.copy(error = ConnectionManager.friendly(t)) }
-                if (QemuAccess.isPermissionError(t.message)) diagnoseAccess(t.message)
+        return viewModelScope.launch {
+            try {
+                withContext(NonCancellable) { virsh().deleteSnapshot(name, snap) }
+                _state.update { it.copy(message = "Snapshot \"$snap\" deleted") }
+            } catch (t: Throwable) {
+                // A running VM merges an external snapshot itself (block-commit), which needs write
+                // access to the image below it; hosts with AppArmor only give QEMU read access to
+                // that one. Shut off, libvirt merges the files and it works.
+                val running = _state.value.stats?.state?.isActive == true
+                if (running && t.message?.contains("block-commit") == true) _state.update { it.copy(snapshotNeedsShutdown = snap) }
+                else {
+                    _state.update { it.copy(error = ConnectionManager.friendly(t)) }
+                    if (QemuAccess.isPermissionError(t.message)) diagnoseAccess(t.message)
+                }
+            } finally {
+                _state.update { it.copy(busy = false) }
+                loadSnapshots()
+                poll(withInfo = true)
             }
-        } finally {
-            _state.update { it.copy(busy = false) }
-            loadSnapshots()
-            poll(withInfo = true)
         }
     }
 
@@ -288,7 +301,8 @@ class VmDetailViewModel(
                 }
                 delay(2000)
             }
-            v.deleteSnapshot(name, snap)
+            // Only the deletion itself must finish; leaving the page still ends the wait above.
+            withContext(NonCancellable) { v.deleteSnapshot(name, snap) }
             _state.update { it.copy(message = "Snapshot \"$snap\" deleted") }
         } catch (t: Throwable) {
             _state.update { it.copy(error = ConnectionManager.friendly(t)) }
@@ -300,10 +314,15 @@ class VmDetailViewModel(
     }
 
     /** Starts the VM after customizing, bringing up any inactive virtual networks it uses first. */
-    fun beginInstallation() = viewModelScope.launch {
+    fun beginInstallation(): Job {
+        _state.update { it.copy(busy = true, error = null) }
+        return viewModelScope.launch { installSteps() }
+    }
+
+    private suspend fun installSteps() {
         _state.update { it.copy(busy = true, error = null) }
         try {
-            virsh().startWithNetworks(name)
+            withContext(NonCancellable) { virsh().startWithNetworks(name) }
             _state.update { it.copy(customizing = false, openConsole = true, message = "Installation started") }
             poll(withInfo = true)
             reloadDefinition()
@@ -331,23 +350,30 @@ class VmDetailViewModel(
     fun dismissAccessProblem() = _state.update { it.copy(accessProblem = null) }
 
     /** Lets QEMU pass through the folders it was refused, then starts the VM again. */
-    fun fixAccessAndStart() = viewModelScope.launch {
-        val problem = _state.value.accessProblem ?: return@launch
+    fun fixAccessAndStart(): Job? {
+        val problem = _state.value.accessProblem ?: return null
         _state.update { it.copy(accessProblem = null, busy = true) }
-        val failed = try {
-            virsh().grantQemuSearch(problem)
-        } catch (t: Throwable) {
-            _state.update { it.copy(error = ConnectionManager.friendly(t), busy = false) }
-            return@launch
+        return viewModelScope.launch {
+            val failed = try {
+                withContext(NonCancellable) { virsh().grantQemuSearch(problem) }
+            } catch (t: Throwable) {
+                _state.update { it.copy(error = ConnectionManager.friendly(t), busy = false) }
+                return@launch
+            }
+            _state.update { it.copy(busy = false) }
+            if (failed.isNotEmpty()) {
+                val why = failed.joinToString("; ") { (dir, reason) -> "$dir: $reason" }
+                _state.update { it.copy(error = "Couldn't change the permissions ($why). Run this on the host: ${problem.command}") }
+                return@launch
+            }
+            _state.update { it.copy(error = null) }
+            // Not beginInstallation() or run(): nothing new is launched once the page is left.
+            if (_state.value.customizing) installSteps()
+            else {
+                _state.update { it.copy(busy = true) }
+                runSteps("Started", reload = true) { startWithNetworks(name) }
+            }
         }
-        _state.update { it.copy(busy = false) }
-        if (failed.isNotEmpty()) {
-            val why = failed.joinToString("; ") { (dir, reason) -> "$dir: $reason" }
-            _state.update { it.copy(error = "Couldn't change the permissions ($why). Run this on the host: ${problem.command}") }
-            return@launch
-        }
-        _state.update { it.copy(error = null) }
-        if (_state.value.customizing) beginInstallation() else run("Started") { startWithNetworks(name) }
     }
 
     fun consoleOpened() = _state.update { it.copy(openConsole = false) }

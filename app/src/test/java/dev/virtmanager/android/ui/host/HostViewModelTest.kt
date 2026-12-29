@@ -7,6 +7,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.lifecycle.viewModelScope
 import dev.virtmanager.android.VirtManagerApp
 import dev.virtmanager.android.libvirt.CommandRunner
 import dev.virtmanager.android.libvirt.DomainState
@@ -15,6 +16,7 @@ import dev.virtmanager.android.libvirt.ExecResult
 import dev.virtmanager.android.libvirt.VirshClient
 import dev.virtmanager.android.ui.components.DomainAction
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -79,6 +81,22 @@ class HostViewModelTest {
         act("vm", CompletableDeferred(Unit))
 
         assertEquals(listOf("vm", "vm"), started)
+    }
+
+    @Test fun aStartedActionFinishesWhenThePageIsLeft() {
+        val release = CompletableDeferred<Unit>()
+        var finished = false
+        vm.domainAction("vm", "Start") {
+            release.await()
+            finished = true
+        }
+        idle()
+        vm.viewModelScope.cancel()
+        idle()
+        release.complete(Unit)
+        idle()
+
+        assertTrue(finished)
     }
 
     private fun openMenu(busy: Boolean) {
