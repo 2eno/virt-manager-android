@@ -13,6 +13,9 @@ import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.printToString
+import com.github.takahirom.roborazzi.ExperimentalRoborazziApi
+import com.github.takahirom.roborazzi.RoborazziOptions
+import com.github.takahirom.roborazzi.RoborazziTaskType
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.virtmanager.android.MainActivity
 import dev.virtmanager.android.VirtManagerApp
@@ -35,10 +38,11 @@ import java.time.Duration
 
 /**
  * Drives the real app (real SSH, real virsh against libvirt's test driver) under Robolectric and
- * records screenshots into docs/screenshots. Opt-in: needs VMA_IT_SSH_PORT, VMA_IT_SSH_KEY and
+ * compares screenshots with docs/screenshots, or re-records them with -Precord. [editor] needs no
+ * host and always runs; [tour] is opt-in: it needs VMA_IT_SSH_PORT, VMA_IT_SSH_KEY and
  * VMA_IT_TESTNODE (path of a libvirt test-driver node XML on that host).
  */
-@OptIn(ExperimentalTestApi::class)
+@OptIn(ExperimentalTestApi::class, ExperimentalRoborazziApi::class)
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w400dp-h860dp-xhdpi", application = VirtManagerApp::class)
@@ -53,7 +57,6 @@ class AppScreenshotTest {
     private val app get() = compose.activity.application as VirtManagerApp
 
     @Before fun setUp() {
-        assumeTrue(port != null && key != null && node != null)
         FakeAndroidKeyStore.install()
     }
 
@@ -80,12 +83,17 @@ class AppScreenshotTest {
                 compose.onAllNodesWithText(text, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
             }
         } catch (e: Throwable) {
-            compose.onRoot().captureRoboImage(File(out, "debug-${text.filter(Char::isLetterOrDigit)}.png").path)
+            // Diagnostic image without a reference: always record, never compare.
+            compose.onRoot().captureRoboImage(
+                File("build/outputs/roborazzi/debug-${text.filter(Char::isLetterOrDigit)}.png").path,
+                RoborazziOptions(taskType = RoborazziTaskType.Record),
+            )
             throw AssertionError("'$text' not found. Tree:\n" + compose.onRoot(useUnmergedTree = true).printToString(), e)
         }
     }
 
     @Test fun tour() {
+        assumeTrue(port != null && key != null && node != null)
         runBlocking {
             app.repository.upsert(
                 ConnectionProfile(
