@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * A delete confirmation in progress; [candidates] is null until the VM's disk images have been
@@ -187,12 +188,13 @@ class HostViewModel(
         successMessage: String = "$label: $name",
         action: suspend VirshClient.(String) -> Unit,
     ) {
+        // Guard: ignore a second action for a VM that is already busy.
+        if (name in _state.value.busy) return
+        _state.update { it.copy(busy = it.busy + name) }
         viewModelScope.launch {
-            // Guard: ignore a second action for a VM that is already busy.
-            if (name in _state.value.busy) return@launch
-            _state.update { it.copy(busy = it.busy + name) }
             try {
-                conn().action(name)
+                // Leaving the page must not stop a start half-way (networks, VM, setup marker).
+                withContext(NonCancellable) { conn().action(name) }
                 _state.update { it.copy(message = successMessage) }
                 poll()
             } catch (t: Throwable) {
