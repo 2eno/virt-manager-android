@@ -13,6 +13,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.io.InputStream
+import java.io.OutputStream
+import kotlin.concurrent.thread
 
 /** An SSH "exec" channel that runs one command, reduced to what [ExecRunner] needs. */
 internal interface ExecChannel {
@@ -29,6 +31,9 @@ internal interface ExecChannel {
     /**
      * Waits for the command to end and returns its result. Blocking, with no time limit of its
      * own: [close], called from another thread, makes it return soon.
+     *
+     * @throws CommandOutputTooLargeException if the command wrote more than the app keeps. It was
+     *   then stopped, like a command whose time is up.
      */
     fun await(): ExecResult
 
@@ -105,18 +110,29 @@ class CommandTimeoutException(val timeoutMs: Long) : IOException(
     "The host didn't finish the command within ${duration(timeoutMs)}.",
 )
 
+/**
+ * A command wrote more than [maxBytes] to its stdout or its stderr. It was stopped as for a
+ * [CommandTimeoutException]; what it wrote is dropped, since half an XML document or a list cut
+ * short must not pass for the whole.
+ */
+class CommandOutputTooLargeException(val maxBytes: Int) : IOException(
+    "The host sent more than ${maxBytes / (1024 * 1024)} MiB of output for one command, so the app stopped it.",
+)
+
 private fun duration(ms: Long): String = if (ms % 60_000 == 0L) "${ms / 60_000} min" else "$ms ms"
 
 internal class JschExecChannel(private val channel: ChannelExec, command: String) : ExecChannel {
     private enum class State { NEW, OPENING, OPEN, CLOSED }
 
-    private val stderr = ByteArrayOutputStream()
+    private val out = BoundedOutput(MAX_STDOUT_BYTES, ::stopTooLarge)
+    private val err = BoundedOutput(MAX_STDERR_BYTES, ::stopTooLarge)
     private val stdout: InputStream
+    @Volatile private var tooLarge: CommandOutputTooLargeException? = null
     private var state = State.NEW // guarded by this
 
     init {
         channel.setCommand(command)
-        channel.setErrStream(stderr, true)
+        channel.setErrStream(err, true)
         // JSch wants the streams before connect().
         stdout = channel.inputStream
     }
@@ -139,12 +155,26 @@ internal class JschExecChannel(private val channel: ChannelExec, command: String
     }
 
     override fun await(): ExecResult {
-        val out = ByteArrayOutputStream()
-        // Ends when the command has closed its stdout, or when close() closed the channel.
+        // Ends when the command has closed its stdout, or when close() closed the channel. Past the
+        // limit it goes on reading until then, and [out] drops the rest: once its buffer is full,
+        // JSch would stop reading the connection, the answer to the TERM signal included.
         stdout.copyTo(out, 16 * 1024)
         // The exit status arrives just before the server closes the channel.
         while (!channel.isClosed) Thread.sleep(5)
-        return ExecResult(channel.exitStatus, out.toString(Charsets.UTF_8.name()), stderr.toString(Charsets.UTF_8.name()))
+        tooLarge?.let { throw it }
+        return ExecResult(channel.exitStatus, out.text(), err.text())
+    }
+
+    /**
+     * Stops the command because it wrote more than [maxBytes]. On a thread of its own: JSch writes
+     * to [err] on the one thread that reads the connection, which the signal waits for.
+     */
+    private fun stopTooLarge(maxBytes: Int) {
+        tooLarge = CommandOutputTooLargeException(maxBytes)
+        thread(name = "stop-command", isDaemon = true) {
+            runCatching { signal("TERM") }
+            close()
+        }
     }
 
     override fun signal(name: String) {
@@ -162,7 +192,44 @@ internal class JschExecChannel(private val channel: ChannelExec, command: String
         state = State.CLOSED
     }
 
-    private companion object {
-        const val STOPPED = "The command was stopped before it started"
+    internal companion object {
+        private const val STOPPED = "The command was stopped before it started"
+
+        /**
+         * The most a command may write. Meant to be far above any legitimate output: the XML of a
+         * VM takes a few KiB, and the largest commands read that of every VM or snapshot at once.
+         */
+        const val MAX_STDOUT_BYTES = 16 * 1024 * 1024
+
+        /** Error messages only. */
+        const val MAX_STDERR_BYTES = 1024 * 1024
     }
+}
+
+/**
+ * Keeps up to [maxBytes] bytes. A write past that is dropped, and the first one calls
+ * [onTooLarge] with [maxBytes].
+ *
+ * Never throws: JSch lets an exception from a command's stderr stream end its reading loop, and
+ * with it the whole connection, consoles and VNC tunnels included.
+ */
+internal class BoundedOutput(private val maxBytes: Int, private val onTooLarge: (Int) -> Unit) : OutputStream() {
+    private var kept = ByteArrayOutputStream()
+    private var full = false
+
+    override fun write(b: Int) = write(byteArrayOf(b.toByte()), 0, 1)
+
+    @Synchronized override fun write(b: ByteArray, off: Int, len: Int) {
+        if (full) return
+        if (len > maxBytes - kept.size()) {
+            full = true
+            // Frees the memory now: the command may take a while to stop.
+            kept = ByteArrayOutputStream()
+            onTooLarge(maxBytes)
+        } else {
+            kept.write(b, off, len)
+        }
+    }
+
+    @Synchronized fun text(): String = kept.toString(Charsets.UTF_8.name())
 }
