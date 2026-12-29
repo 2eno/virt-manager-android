@@ -16,7 +16,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import dev.virtmanager.android.R
 import dev.virtmanager.android.ui.components.Format
 import dev.virtmanager.android.ui.components.InfoRow
 import dev.virtmanager.android.ui.components.MetricTile
@@ -36,17 +39,17 @@ fun OverviewTab(state: HostUiState) {
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             MetricTile(
-                label = "Host CPU",
+                label = stringResource(R.string.overview_host_cpu),
                 value = Format.percent(state.hostCpuPercent),
-                subtitle = node?.cpus?.let { "$it logical CPUs" },
+                subtitle = node?.cpus?.let { pluralStringResource(R.plurals.overview_logical_cpus, it, it) },
                 color = colors.cpu,
                 history = state.hostCpuHistory,
                 modifier = Modifier.weight(1f),
             )
             MetricTile(
-                label = "Host memory",
+                label = stringResource(R.string.overview_host_memory),
                 value = mem?.let { Format.kib(it.usedKiB) } ?: "—",
-                subtitle = mem?.let { "of ${Format.kib(it.totalKiB)}" },
+                subtitle = mem?.let { stringResource(R.string.overview_memory_total, Format.kib(it.totalKiB)) },
                 color = colors.memory,
                 history = state.hostMemHistory,
                 modifier = Modifier.weight(1f),
@@ -54,34 +57,38 @@ fun OverviewTab(state: HostUiState) {
         }
 
         val running = state.domains.count { it.state.isActive }
-        SectionCard("Guests", icon = Icons.Outlined.Memory) {
-            InfoRow("Running", "$running of ${state.domains.size}")
+        SectionCard(stringResource(R.string.overview_guests), icon = Icons.Outlined.Memory) {
+            InfoRow(stringResource(R.string.overview_running), stringResource(R.string.overview_running_count, running, state.domains.size))
             val allocated = state.domains.filter { it.state.isActive }.sumOf { it.memoryKiB ?: 0 }
-            InfoRow("Memory allocated", Format.kib(allocated))
+            InfoRow(stringResource(R.string.overview_memory_allocated), Format.kib(allocated))
             val vcpus = state.domains.filter { it.state.isActive }.sumOf { it.vcpus ?: 0 }
-            InfoRow("vCPUs in use", node?.cpus?.let { "$vcpus / $it" } ?: vcpus.toString())
+            InfoRow(stringResource(R.string.overview_vcpus_in_use), node?.cpus?.let { "$vcpus / $it" } ?: vcpus.toString())
             if (mem != null && mem.totalKiB > 0) {
                 Spacer(Modifier.height(8.dp))
-                Text("Committed memory", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.overview_memory_committed), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.height(4.dp))
                 UsageBar(allocated.toFloat() / mem.totalKiB, colors.memory)
             }
         }
 
-        SectionCard("Host", icon = Icons.Outlined.Dns) {
-            InfoRow("Hostname", d?.hostname)
-            InfoRow("Hypervisor", d?.version?.hypervisor)
+        SectionCard(stringResource(R.string.overview_host), icon = Icons.Outlined.Dns) {
+            InfoRow(stringResource(R.string.overview_hostname), d?.hostname)
+            InfoRow(stringResource(R.string.overview_hypervisor), d?.version?.hypervisor)
             InfoRow("libvirt", d?.version?.library)
-            InfoRow("Connection", d?.uri)
-            InfoRow("Architecture", node?.cpuModel)
-            InfoRow("CPUs", node?.cpus?.toString())
+            InfoRow(stringResource(R.string.overview_connection), d?.uri)
+            InfoRow(stringResource(R.string.overview_architecture), node?.cpuModel)
+            InfoRow(stringResource(R.string.overview_cpus), node?.cpus?.toString())
             InfoRow(
-                "Topology",
-                if (node?.sockets != null) "${node.sockets} socket · ${node.coresPerSocket} cores · ${node.threadsPerCore} threads" else null,
+                stringResource(R.string.overview_topology),
+                listOfNotNull(
+                    node?.sockets?.let { pluralStringResource(R.plurals.overview_sockets, it, it) },
+                    node?.coresPerSocket?.let { pluralStringResource(R.plurals.overview_cores, it, it) },
+                    node?.threadsPerCore?.let { pluralStringResource(R.plurals.overview_threads, it, it) },
+                ).joinToString(" · ").ifEmpty { null },
             )
-            InfoRow("Frequency", node?.cpuFrequencyMHz?.let { "$it MHz" })
-            InfoRow("NUMA cells", node?.numaCells?.toString())
-            InfoRow("Memory", Format.kib(node?.memoryKiB))
+            InfoRow(stringResource(R.string.overview_frequency), node?.cpuFrequencyMHz?.let { "$it MHz" })
+            InfoRow(stringResource(R.string.overview_numa_cells), node?.numaCells?.toString())
+            InfoRow(stringResource(R.string.overview_memory), Format.kib(node?.memoryKiB))
         }
     }
 }
