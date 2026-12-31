@@ -5,7 +5,9 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import dev.virtmanager.android.VirtManagerApp
 import dev.virtmanager.android.data.ConnectionManager
+import dev.virtmanager.android.vnc.PastePlan
 import dev.virtmanager.android.vnc.RfbClient
+import dev.virtmanager.android.vnc.typeKeys
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -26,6 +28,8 @@ data class VncUiState(
     val height: Int = 0,
     val frame: Bitmap? = null,
     val frameId: Long = 0,
+    /** Whether pasted text is still being typed. */
+    val pasting: Boolean = false,
 )
 
 class VncViewModel internal constructor(
@@ -52,6 +56,8 @@ class VncViewModel internal constructor(
 
     /** The connection attempt in progress, if any. Declared before init, which starts the first one. */
     private var attempt: Job? = null
+
+    private var pasteJob: Job? = null
 
     /** Whether the display is off screen, between [pause] and [resume]. */
     private var paused = false
@@ -152,12 +158,23 @@ class VncViewModel internal constructor(
         back = 1 - back
     }
 
+    /** Types [keys] into the guest. Ignored while an earlier paste is still being typed. */
+    fun paste(keys: PastePlan.Keys) {
+        val c = client ?: return
+        if (pasteJob?.isActive == true) return
+        _state.update { it.copy(pasting = true) }
+        pasteJob = viewModelScope.launch(Dispatchers.Default) { c.typeKeys(keys.combos) }
+            .apply { invokeOnCompletion { _state.update { it.copy(pasting = false) } } }
+    }
+
     /**
      * Stops the display while it is off screen (app in the background, screen off): no frame is
-     * asked for, so none is sent, and the connection stays open for [resume].
+     * asked for, so none is sent, and the connection stays open for [resume]. A paste stops too:
+     * nothing is typed into a guest that can't be seen.
      */
     fun pause() {
         paused = true
+        pasteJob?.cancel()
         client?.pause()
     }
 

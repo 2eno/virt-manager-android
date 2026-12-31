@@ -5,7 +5,9 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import dev.virtmanager.android.vnc.PastePlan
 import dev.virtmanager.android.vnc.RfbClient
+import dev.virtmanager.android.vnc.planPaste
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
@@ -142,5 +144,33 @@ class VncViewModelTest {
 
         vm.resume()
         assertFalse(vm.client!!.paused)
+    }
+
+    @Test fun leavingTheScreenStopsAPasteInProgress() {
+        val display = ConnectedDisplay()
+        val vm = ViewModelProvider(store, viewModelFactory { initializer { VncViewModel("vm") { display } } })["paste", VncViewModel::class.java]
+        shadowOf(Looper.getMainLooper()).idle()
+        waitUntil { vm.state.value.connected }
+
+        val before = display.bytesSent
+        vm.paste(planPaste("x".repeat(1000)) as PastePlan.Keys)
+        waitUntil { display.bytesSent > before + 32 }
+        assertTrue(vm.state.value.pasting)
+
+        vm.pause() // what the screen does when it is stopped or left
+        waitUntil { !vm.state.value.pasting }
+        Thread.sleep(100) // lets the writer thread finish what was queued
+        val stopped = display.bytesSent
+        Thread.sleep(200)
+        assertEquals(stopped, display.bytesSent)
+    }
+
+    private fun waitUntil(condition: () -> Boolean) {
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (!condition()) {
+            assertTrue("timed out", System.nanoTime() < end)
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(5)
+        }
     }
 }

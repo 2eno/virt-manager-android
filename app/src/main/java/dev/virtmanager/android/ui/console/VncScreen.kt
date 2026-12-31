@@ -29,6 +29,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Keyboard
 import androidx.compose.material.icons.outlined.KeyboardHide
@@ -52,6 +53,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +71,9 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.activity.compose.LocalActivity
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalClipboard
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardType
@@ -82,10 +87,15 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.virtmanager.android.ui.app
+import dev.virtmanager.android.ui.components.ConfirmDialog
 import dev.virtmanager.android.ui.components.PasswordDialog
 import dev.virtmanager.android.ui.components.SecureWindow
 import dev.virtmanager.android.vnc.Keysyms
+import dev.virtmanager.android.vnc.PASTE_LIMIT
+import dev.virtmanager.android.vnc.PastePlan
 import dev.virtmanager.android.vnc.RfbClient
+import dev.virtmanager.android.vnc.planPaste
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.min
 
@@ -110,6 +120,11 @@ fun VncScreen(connectionId: String, vmName: String, onBack: () -> Unit) {
     var shiftHeld by remember { mutableStateOf(false) }
     var imeValue by remember { mutableStateOf(TextFieldValue(SENTINEL, TextRange(SENTINEL.length))) }
     val focus = remember { FocusRequester() }
+    // Multi-line text waiting for the user's go-ahead. Not saved: it may be a password.
+    var pendingPaste by remember { mutableStateOf<PastePlan.Keys?>(null) }
+    val clipboard = LocalClipboard.current
+    val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val imeVisible = WindowInsets.isImeVisible
 
@@ -167,6 +182,25 @@ fun VncScreen(connectionId: String, vmName: String, onBack: () -> Unit) {
     fun sendSpecial(keysym: Int) {
         val c = client ?: return
         c.sendCombo(*Keysyms.combo(modifiers.consume(), keysym))
+    }
+
+    fun notify(message: String) = Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+
+    fun paste(keys: PastePlan.Keys) {
+        if (keys.skipped > 0) notify("Characters skipped, not on a US keyboard: ${keys.skipped}")
+        vm.paste(keys)
+    }
+
+    // The clipboard is read only here, when the user asks for it.
+    fun pasteClipboard() {
+        scope.launch {
+            val text = clipboard.getClipEntry()?.clipData?.getItemAt(0)?.text?.toString()
+            if (text.isNullOrEmpty()) return@launch notify("The clipboard holds no text")
+            when (val plan = planPaste(text)) {
+                is PastePlan.TooLong -> notify("Text too long to paste: ${plan.characters} characters, the limit is $PASTE_LIMIT")
+                is PastePlan.Keys -> if (plan.multiline) pendingPaste = plan else paste(plan)
+            }
+        }
     }
 
     Column(
@@ -351,6 +385,13 @@ fun VncScreen(connectionId: String, vmName: String, onBack: () -> Unit) {
                                         client?.sendCombo(Keysyms.CONTROL_L, Keysyms.ALT_L, Keysyms.BACKSPACE)
                                     })
                                     HorizontalDivider()
+                                    DropdownMenuItem(
+                                        text = { Text("Paste text") },
+                                        leadingIcon = { Icon(Icons.Outlined.ContentPaste, null) },
+                                        enabled = state.connected && !state.pasting,
+                                        onClick = { menu = false; pasteClipboard() },
+                                    )
+                                    HorizontalDivider()
                                     (1..8).forEach { n ->
                                         DropdownMenuItem(text = { Text("Ctrl+Alt+F$n") }, onClick = {
                                             menu = false
@@ -387,6 +428,16 @@ fun VncScreen(connectionId: String, vmName: String, onBack: () -> Unit) {
         }
         // Termux-style special keys, docked above the soft keyboard.
         if (keyboard) ExtraKeysBar(modifiers, onKey = ::sendSpecial, modifier = Modifier.navigationBarsPadding())
+    }
+
+    pendingPaste?.let { keys ->
+        ConfirmDialog(
+            title = "Paste multiple lines?",
+            message = "The clipboard holds ${keys.characters} characters with line breaks. Each line break presses Enter in the guest.",
+            confirmLabel = "Paste",
+            onConfirm = { pendingPaste = null; paste(keys) },
+            onDismiss = { pendingPaste = null },
+        )
     }
 
     if (state.needsPassword) {

@@ -1,8 +1,15 @@
 package dev.virtmanager.android.ui.console
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -71,5 +78,41 @@ class VncScreenTest {
 
         compose.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         assertFalse(client.paused)
+    }
+
+    private fun openScreen(transport: RfbClient.Transport): VncViewModel {
+        val vm = ViewModelProvider(store, viewModelFactory { initializer { VncViewModel("vm") { transport } } })["vnc-c-vm", VncViewModel::class.java]
+        val owner = object : ViewModelStoreOwner { override val viewModelStore = store }
+        compose.setContent {
+            CompositionLocalProvider(LocalViewModelStoreOwner provides owner) { VncScreen("c", "vm", onBack = {}) }
+        }
+        return vm
+    }
+
+    private fun copy(text: String) = compose.activity.getSystemService(ClipboardManager::class.java)
+        .setPrimaryClip(ClipData.newPlainText("", text))
+
+    @Test fun pasteIsDisabledUntilConnected() {
+        openScreen(display) // never gets past the greeting
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithText("Paste text").assertIsNotEnabled()
+    }
+
+    @Test fun multiLineTextAsksForConfirmationWithoutShowingIt() {
+        val connected = ConnectedDisplay()
+        val vm = openScreen(connected)
+        compose.waitUntil(5_000) { vm.state.value.connected }
+        copy("secret\r\nsecret")
+
+        compose.onNodeWithContentDescription("More").performClick()
+        compose.onNodeWithText("Paste text").assertIsEnabled().performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("13 characters", substring = true).assertExists()
+        compose.onNodeWithText("secret", substring = true).assertDoesNotExist()
+        val before = connected.bytesSent
+        compose.onNodeWithText("Paste").performClick()
+        // 13 characters, each a press and a release of 8 bytes.
+        compose.waitUntil(5_000) { connected.bytesSent >= before + 13 * 16 }
     }
 }
