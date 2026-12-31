@@ -6,6 +6,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import kotlinx.coroutines.runBlocking
 import org.junit.Test
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -240,6 +241,17 @@ class RfbClientTest {
             }
         }
 
+        /** Reads the client's next message, a KeyEvent: whether it is a press, and the keysym. */
+        fun nextKey(): Pair<Boolean, Int> {
+            assertEquals("not a KeyEvent", 4, input.readUnsignedByte())
+            val down = input.readUnsignedByte() == 1
+            input.readUnsignedShort()
+            return down to input.readInt()
+        }
+
+        /** Reads until the client closes the connection and returns the number of bytes. */
+        fun bytesUntilClosed(): Int = input.readBytes().size
+
         /** Sends a frame of one raw pixel. */
         fun sendFrame() {
             out.writeByte(0); out.writeByte(0); out.writeShort(1)
@@ -320,6 +332,51 @@ class RfbClientTest {
             server.accept()
             assertFalse("connected without asking for the whole display", server.nextRequestIsIncremental())
             client.close()
+        }
+    }
+
+    @Test fun pastedTextArrivesAsKeyEventsInOrder() {
+        ScriptedServer().use { server ->
+            val connected = CountDownLatch(1)
+            val client = RfbClient("127.0.0.1", server.port, null, listener(connected = { connected.countDown() }))
+            thread { client.run() }
+            server.accept()
+            assertFalse(server.nextRequestIsIncremental())
+            assertTrue(connected.await(5, TimeUnit.SECONDS))
+
+            val plan = planPaste("aB\n") as PastePlan.Keys
+            assertTrue(runBlocking { client.typeKeys(plan.combos, millisPerEvent = 1) })
+            val expected = listOf(
+                true to 'a'.code, false to 'a'.code,
+                true to Keysyms.SHIFT_L, true to 'B'.code, false to 'B'.code, false to Keysyms.SHIFT_L,
+                true to Keysyms.RETURN, false to Keysyms.RETURN,
+            )
+            assertEquals(expected, expected.map { server.nextKey() })
+            client.close()
+        }
+    }
+
+    @Test fun pastingStopsAfterClose() {
+        ScriptedServer().use { server ->
+            val connected = CountDownLatch(1)
+            val client = RfbClient("127.0.0.1", server.port, null, listener(connected = { connected.countDown() }))
+            thread { client.run() }
+            server.accept()
+            assertFalse(server.nextRequestIsIncremental())
+            assertTrue(connected.await(5, TimeUnit.SECONDS))
+
+            val plan = planPaste("x".repeat(1000)) as PastePlan.Keys
+            val done = CountDownLatch(1)
+            var complete = true
+            thread {
+                complete = runBlocking { client.typeKeys(plan.combos, millisPerEvent = 10) } // 20 s in full
+                done.countDown()
+            }
+            assertEquals(true to 'x'.code, server.nextKey())
+            client.close()
+            assertTrue("still typing after close()", done.await(5, TimeUnit.SECONDS))
+            assertFalse(complete)
+            assertTrue(server.bytesUntilClosed() < 1000 * 2 * 8)
         }
     }
 }

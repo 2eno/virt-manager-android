@@ -120,7 +120,10 @@ argument is shell-quoted.
   keyboard (ESC / - HOME ↑ END PGUP FN, TAB CTRL ALT ← ↓ → PGDN DEL; FN adds SUPER, SHIFT,
   INS and F1–F12). Modifiers apply to the next key, typed ones included, or stay on with a long
   press; arrows repeat while held; swipe up on / and - for \ and |. Ctrl+Alt+Del and
-  Ctrl+Alt+F1–F8 are in the menu. Plus a serial terminal with quick keys.
+  Ctrl+Alt+F1–F8 are in the menu, as is **Paste text**, which types the phone's clipboard into
+  the guest as key presses, so it also works at a login prompt or in an installer (US keyboard
+  characters only, up to 4096 at once; text with line breaks asks first). Plus a serial
+  terminal with quick keys.
 - **Modern UI** – Material 3, dynamic color (Android 12+) with a matching fallback palette,
   light/dark/system theme, edge-to-edge, animated navigation.
 
@@ -189,8 +192,8 @@ app/src/main/java/dev/virtmanager/android/
 
 ## Limitations
 
-- No SPICE client; the VNC client supports Raw and CopyRect encodings (plus DesktopSize),
-  which QEMU always offers. SSH compression is enabled by default to keep this fast.
+- No SPICE client; the VNC client supports the Raw, CopyRect, Hextile and ZRLE encodings
+  (plus DesktopSize). SSH compression is enabled by default to keep this fast.
 - Talks to libvirt via `virsh` rather than the libvirt RPC protocol, so the host needs
   `virsh` and SSH access (exactly what `qemu+ssh://` in virt-manager needs as well).
 - Migration and device hot-plug are not implemented yet.

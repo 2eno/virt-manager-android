@@ -59,6 +59,8 @@ class RfbClient(
     private lateinit var output: DataOutputStream
     @Volatile private var running = false
     @Volatile private var closedByUser = false
+    /** Whether input is sent: after the handshake, until the connection is closed or lost. */
+    val isOpen get() = running
     /** True between [pause] and [resume]: no frame is asked for. */
     @Volatile var paused = false
         private set
