@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import dev.virtmanager.android.ui.app
 import dev.virtmanager.android.ui.components.ErrorBanner
+import dev.virtmanager.android.ui.components.SecureWindow
 import dev.virtmanager.android.ui.theme.MonoStyle
 
 private val keys = listOf(
@@ -65,6 +66,7 @@ private val keys = listOf(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SerialConsoleScreen(connectionId: String, vmName: String, onBack: () -> Unit) {
+    SecureWindow()
     val app = app()
     val vm: SerialViewModel = viewModel(key = "serial-$connectionId-$vmName") { SerialViewModel(app, connectionId, vmName) }
     val state by vm.state.collectAsState()

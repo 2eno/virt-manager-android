@@ -78,6 +78,7 @@ import dev.virtmanager.android.libvirt.config.WatchdogSettings
 import dev.virtmanager.android.ui.app
 import dev.virtmanager.android.ui.components.ConfirmDialog
 import dev.virtmanager.android.ui.components.ErrorBanner
+import dev.virtmanager.android.ui.components.SecureWindow
 import dev.virtmanager.android.ui.theme.MonoStyle
 
 /**
@@ -199,6 +200,7 @@ private class ApplyHolder {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HwPageScreen(connectionId: String, vmName: String, page: String, onBack: () -> Unit) {
+    SecureWindow()
     val vm = configViewModel(connectionId, vmName, page)
     val state by vm.state.collectAsState()
     val context = LocalContext.current
@@ -350,6 +352,7 @@ private val hwTypes = listOf(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddHardwareScreen(connectionId: String, vmName: String, onBack: () -> Unit) {
+    SecureWindow()
     val vm = configViewModel(connectionId, vmName, HwPages.ADD)
     val state by vm.state.collectAsState()
     val context = LocalContext.current
