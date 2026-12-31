@@ -4,6 +4,7 @@ import android.os.Looper
 import androidx.lifecycle.viewModelScope
 import dev.virtmanager.android.VirtManagerApp
 import dev.virtmanager.android.libvirt.CommandRunner
+import dev.virtmanager.android.libvirt.DomainState
 import dev.virtmanager.android.libvirt.ExecResult
 import dev.virtmanager.android.libvirt.SetupMarker
 import dev.virtmanager.android.libvirt.VirshClient
@@ -82,7 +83,7 @@ class VmDetailViewModelTest {
 
     private fun idle() = shadowOf(Looper.getMainLooper()).idle()
 
-    private fun viewModel(host: FakeHost, notice: String? = null): VmDetailViewModel =
+    private fun viewModel(host: CommandRunner,notice: String? = null): VmDetailViewModel =
         VmDetailViewModel(RuntimeEnvironment.getApplication() as VirtManagerApp, "id", "vm", notice) {
             VirshClient(host, "qemu:///system")
         }.also { idle() }
@@ -233,5 +234,66 @@ class VmDetailViewModelTest {
         val host = FakeHost(listOf("domstats" to ok(), "dominfo" to ok("State: running\n"), "dumpxml" to ok(broken)))
         val sent = leaveDuring(host, "domstats") { startPolling() }
         assertEquals(sent.toString(), 1, sent.size)
+    }
+
+    /**
+     * The first domstats answer is held back until [release]. Each answer is fixed when its
+     * command is sent: the first one says running, all later ones shut off.
+     */
+    private inner class SlowStatsHost : CommandRunner {
+        val release = CompletableDeferred<Unit>()
+        var sent = 0
+        var maxInFlight = 0
+        private var inFlight = 0
+
+        override suspend fun run(command: String, stdin: String?): ExecResult {
+            if ("domstats" !in command) return if ("dumpxml" in command) ok(broken) else ok("State: shut off\n")
+            val number = ++sent
+            maxInFlight = maxOf(maxInFlight, ++inFlight)
+            try {
+                if (number == 1) release.await()
+                return ok("Domain: 'vm'\n  state.state=${if (number == 1) 1 else 5}\n")
+            } finally {
+                inFlight--
+            }
+        }
+    }
+
+    @Test fun aPollWaitsForTheOneInProgressSoTheNewestAnswerWins() {
+        val host = SlowStatsHost()
+        val vm = viewModel(host)
+        vm.startPolling()
+        idle()
+        vm.retry()
+        idle()
+        assertEquals(1, host.maxInFlight)
+
+        host.release.complete(Unit)
+        idle()
+        assertEquals(2, host.sent)
+        assertEquals(1, host.maxInFlight)
+        assertEquals(DomainState.SHUTOFF, vm.state.value.stats?.state)
+        vm.stopPolling()
+    }
+
+    @Test fun pollingWorksAgainAfterStopPollingCancelledAPollInProgress() {
+        val host = SlowStatsHost()
+        val vm = viewModel(host)
+        vm.startPolling()
+        idle()
+        vm.retry()
+        idle()
+        assertEquals("the retry waits for the poll in progress", 1, host.sent)
+
+        vm.stopPolling()
+        idle()
+        assertEquals("the waiting retry runs", 2, host.sent)
+        assertEquals(DomainState.SHUTOFF, vm.state.value.stats?.state)
+
+        vm.startPolling()
+        idle()
+        assertEquals(3, host.sent)
+        assertEquals(1, host.maxInFlight)
+        vm.stopPolling()
     }
 }

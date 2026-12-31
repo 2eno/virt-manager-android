@@ -23,6 +23,8 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 data class VmUiState(
@@ -106,35 +108,47 @@ class VmDetailViewModel(
         pollJob = null
     }
 
+    // Polls come from the loop and from every action; one at a time, so that an older answer
+    // can't overwrite a newer one and the tracker doesn't see two samples a few ms apart.
+    private val pollLock = Mutex()
+
     private suspend fun poll(withInfo: Boolean, automatic: Boolean = true) {
-        try {
-            val v = virsh(automatic)
-            val stats = v.domStats(name)
-            val metrics = stats?.let { tracker.update(listOf(it), System.nanoTime())[name] } ?: DomainMetrics()
-            val previousState = _state.value.stats?.state
-            val info = if (withInfo || previousState != stats?.state) v.domInfo(name) else _state.value.info
-            val recovered = pollFailed
-            pollFailed = false
-            _state.update {
-                it.copy(
-                    stats = stats,
-                    metrics = metrics,
-                    info = info,
-                    canRetry = false,
-                    // Clear only a polling error; an action's error stays until dismissed.
-                    error = if (recovered) null else it.error,
-                )
+        // Set under the lock, started after it is released.
+        var reload = false
+        var reloadSnapshots = false
+        pollLock.withLock {
+            try {
+                val v = virsh(automatic)
+                val sentAt = System.nanoTime()
+                val stats = v.domStats(name)
+                val metrics = stats?.let { tracker.update(listOf(it), sentAt)[name] } ?: DomainMetrics()
+                val previousState = _state.value.stats?.state
+                val info = if (withInfo || previousState != stats?.state) v.domInfo(name) else _state.value.info
+                val recovered = pollFailed
+                pollFailed = false
+                _state.update {
+                    it.copy(
+                        stats = stats,
+                        metrics = metrics,
+                        info = info,
+                        canRetry = false,
+                        // Clear only a polling error; an action's error stays until dismissed.
+                        error = if (recovered) null else it.error,
+                    )
+                }
+                // Live XML changes when a VM starts (VNC port, interface targets) — refresh it.
+                // After a failure, also load what couldn't be loaded meanwhile.
+                reload = recovered || previousState != null && stats != null && previousState != stats.state
+                reloadSnapshots = recovered && _state.value.snapshots != null
+            } catch (e: CancellationException) {
+                throw e // polling stopped mid-call: not an error to show
+            } catch (t: Throwable) {
+                pollFailed = true
+                _state.update { it.copy(error = ConnectionManager.friendly(t), canRetry = true) }
             }
-            // Live XML changes when a VM starts (VNC port, interface targets) — refresh it.
-            // After a failure, also load what couldn't be loaded meanwhile.
-            if (recovered || previousState != null && stats != null && previousState != stats.state) reloadDefinition()
-            if (recovered && _state.value.snapshots != null) loadSnapshots()
-        } catch (e: CancellationException) {
-            throw e // polling stopped mid-call: not an error to show
-        } catch (t: Throwable) {
-            pollFailed = true
-            _state.update { it.copy(error = ConnectionManager.friendly(t), canRetry = true) }
         }
+        if (reload) reloadDefinition()
+        if (reloadSnapshots) loadSnapshots()
     }
 
     /** The user's retry: connects even after a failure. */
