@@ -42,6 +42,7 @@ import dev.virtmanager.android.libvirt.DomainXmlEditor
 import dev.virtmanager.android.ui.app
 import dev.virtmanager.android.ui.components.ConfirmDialog
 import dev.virtmanager.android.ui.components.ErrorBanner
+import dev.virtmanager.android.ui.components.SecureWindow
 import dev.virtmanager.android.ui.theme.MonoStyle
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -100,6 +101,7 @@ class XmlEditorViewModel(
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun XmlEditorScreen(connectionId: String, vmName: String, onDone: () -> Unit) {
+    SecureWindow()
     val app = app()
     val vm: XmlEditorViewModel = viewModel(key = "xml-$connectionId-$vmName") { XmlEditorViewModel(app, connectionId, vmName) }
     val state by vm.state.collectAsState()
