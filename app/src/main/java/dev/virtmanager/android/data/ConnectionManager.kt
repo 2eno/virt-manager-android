@@ -1,6 +1,7 @@
 package dev.virtmanager.android.data
 
 import dev.virtmanager.android.libvirt.VirshClient
+import dev.virtmanager.android.libvirt.VirshException
 import dev.virtmanager.android.ssh.HostKeyVerifier
 import dev.virtmanager.android.ssh.SshChain
 import dev.virtmanager.android.ssh.SshHop
@@ -140,7 +141,7 @@ class ConnectionManager(
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
-                    throw IllegalStateException("Connected via SSH but virsh failed: ${t.message}")
+                    throw virshCheckFailed(t)
                 }
             }
             return conn
@@ -183,6 +184,10 @@ class ConnectionManager(
     fun disconnectAll() = pool.disconnectAll()
 
     companion object {
+        /** The error for a connection whose `virsh uri` check failed with [t]. */
+        internal fun virshCheckFailed(t: Throwable) =
+            IllegalStateException("Connected via SSH but virsh failed: ${t.message}", t)
+
         fun friendly(t: Throwable): String {
             if (t is SshHopException) {
                 val target = "${t.hop.target.host}" + if (t.hop.target.port != 22) ":${t.hop.target.port}" else ""
@@ -193,8 +198,9 @@ class ConnectionManager(
             generateSequence(t) { it.cause }.filterIsInstance<UnreadableDataException>().firstOrNull()?.let { return it.message.orEmpty() }
             val msg = t.message ?: t.javaClass.simpleName
             return when {
-                // First: it contains the profile's name, which may look like one of the errors below.
+                // First: these contain names and libvirt's own errors, which may look like one of the SSH errors below.
                 t is UnreadableCredentialException -> msg
+                generateSequence(t) { it.cause }.any { it is VirshException } -> msg
                 isAuthFailure(msg) -> "Authentication failed"
                 msg.contains("UnknownHostException", true) || t is java.net.UnknownHostException -> "Unknown host"
                 msg.contains("timeout", true) || msg.contains("timed out", true) -> "Connection timed out"
