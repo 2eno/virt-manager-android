@@ -88,32 +88,85 @@ class MetricsTrackerTest {
         // The quiet VM now does half of its own earlier rate.
         val (a, s) = poll(2, quietBytes = 1_500, busyBytes = 20_000_000)
 
-        val expected = 500 / (1_000 * 0.995)
+        val expected = 500 / 1_000.0
         assertEquals(expected, s.diskHistory.last().toDouble(), 0.001)
         assertEquals(expected, s.netHistory.last().toDouble(), 0.001)
         assertEquals(a.diskHistory.last(), s.diskHistory.last())
         assertEquals(a.netHistory.last(), s.netHistory.last())
     }
 
-    @Test fun peaksDecayOncePerPoll() {
-        val t = MetricsTracker()
-        var bytes = 0L
-        var sec = 0L
-        fun poll(rate: Long): Map<String, DomainMetrics> {
-            bytes += rate
-            return t.update(listOf(vm("a", bytes), vm("b", bytes)), sec++ * 1_000_000_000)
-        }
-        poll(0)
-        poll(10_000_000)
-        repeat(99) { poll(1_000_000) }
-        val m = poll(1_000_000)
+    /** Feeds a tracker one poll per second, with disk and net both moving at the given rate. */
+    private inner class Feed(private val t: MetricsTracker) {
+        private val bytes = mutableMapOf<String, Long>()
+        private var sec = 0L
 
-        // 100 polls after the burst, however many VMs are running.
-        val expected = 1_000_000 / (10_000_000 * Math.pow(0.995, 100.0))
-        for (name in listOf("a", "b")) {
-            assertEquals(expected, m.getValue(name).diskHistory.last().toDouble(), 0.001)
-            assertEquals(expected, m.getValue(name).netHistory.last().toDouble(), 0.001)
+        fun poll(vararg rates: Pair<String, Long>): Map<String, DomainMetrics> {
+            val domains = rates.map { (name, rate) ->
+                val total = (bytes[name] ?: 0L) + rate
+                bytes[name] = total
+                stats(0, rx = total, rd = total).copy(name = name)
+            }
+            return t.update(domains, sec++ * 1_000_000_000)
         }
+    }
+
+    @Test fun laterPeakRescalesOlderPoints() {
+        val feed = Feed(MetricsTracker())
+        feed.poll("vm" to 0)
+        feed.poll("vm" to 1_000)
+        val m = feed.poll("vm" to 100_000_000).getValue("vm")
+
+        for (history in listOf(m.diskHistory, m.netHistory)) {
+            assertEquals(2, history.size)
+            assertTrue(history[0] < 0.001f)
+            assertEquals(1f, history[1], 0f)
+        }
+    }
+
+    @Test fun historyStaysWithinZeroAndOne() {
+        val feed = Feed(MetricsTracker(capacity = 5))
+        feed.poll("vm" to 0)
+        for (rate in listOf(0L, 0L, 1L, 5_000_000_000, 0L, 3L, 70_000L, 2L, 0L, 0L, 0L, 0L, 0L)) {
+            val m = feed.poll("vm" to rate).getValue("vm")
+            for (v in m.diskHistory + m.netHistory) assertTrue("$v", v in 0f..1f)
+        }
+    }
+
+    @Test fun idleHistoryIsZero() {
+        val feed = Feed(MetricsTracker())
+        feed.poll("vm" to 0)
+        val m = feed.poll("vm" to 0).getValue("vm")
+
+        assertEquals(listOf(0f), m.diskHistory)
+        assertEquals(listOf(0f), m.netHistory)
+    }
+
+    @Test fun scaleRecoversOnceTheSpikeLeavesTheWindow() {
+        val feed = Feed(MetricsTracker())
+        feed.poll("vm" to 0)
+        feed.poll("vm" to 100_000_000)
+        repeat(58) { feed.poll("vm" to 1_000) }
+        // The window holds 60 samples: here the spike is still the oldest of them.
+        val before = feed.poll("vm" to 1_000).getValue("vm")
+        for (history in listOf(before.diskHistory, before.netHistory)) {
+            assertEquals(1f, history.first(), 0f)
+            assertTrue(history.last() < 0.001f)
+        }
+        val last = feed.poll("vm" to 1_000).getValue("vm")
+
+        for (history in listOf(last.diskHistory, last.netHistory)) {
+            assertEquals(List(60) { 1f }, history)
+        }
+    }
+
+    @Test fun shutOffSamplesStayInTheWindowAsZeros() {
+        val t = MetricsTracker()
+        t.update(listOf(vm("vm", 0)), 0)
+        t.update(listOf(vm("vm", 1_000)), 1_000_000_000)
+        val m = t.update(listOf(stats(0, state = DomainState.SHUTOFF)), 2_000_000_000).getValue("vm")
+
+        assertEquals(listOf(1f, 0f), m.diskHistory)
+        assertEquals(listOf(1f, 0f), m.netHistory)
     }
 
     @Test fun removedDomainsLoseTheirPeaks() {

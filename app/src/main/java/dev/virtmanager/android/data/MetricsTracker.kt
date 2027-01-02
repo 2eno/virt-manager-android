@@ -25,27 +25,26 @@ class MetricsTracker(private val capacity: Int = 60) {
 
     private val previous = mutableMapOf<String, Sample>()
     private val metrics = mutableMapOf<String, DomainMetrics>()
-    private val peakDisk = mutableMapOf<String, Double>()
-    private val peakNet = mutableMapOf<String, Double>()
+    // Bytes per second, kept unscaled so that a new peak also rescales the older points.
+    private val diskRates = mutableMapOf<String, List<Double>>()
+    private val netRates = mutableMapOf<String, List<Double>>()
 
-    private fun List<Float>.push(v: Float) = (this + v).takeLast(capacity)
+    private fun <T> List<T>.push(v: T) = (this + v).takeLast(capacity)
+
+    /** Appends [rate] to the domain's window and returns the window as fractions of its peak. */
+    private fun MutableMap<String, List<Double>>.graph(name: String, rate: Double): List<Float> {
+        val window = this[name].orEmpty().push(rate)
+        this[name] = window
+        val peak = window.max().coerceAtLeast(1.0)
+        return window.map { (it / peak).toFloat() }
+    }
 
     fun update(domains: List<DomainStats>, nowNs: Long): Map<String, DomainMetrics> {
         val names = domains.map { it.name }.toSet()
         previous.keys.retainAll(names)
         metrics.keys.retainAll(names)
-        peakDisk.keys.retainAll(names)
-        peakNet.keys.retainAll(names)
-
-        // Decay every tracked peak once per poll (not once per domain).
-        for (key in peakDisk.keys.toList()) {
-            val v = peakDisk[key]!! * 0.995
-            peakDisk[key] = if (v < 1.0) 1.0 else v
-        }
-        for (key in peakNet.keys.toList()) {
-            val v = peakNet[key]!! * 0.995
-            peakNet[key] = if (v < 1.0) 1.0 else v
-        }
+        diskRates.keys.retainAll(names)
+        netRates.keys.retainAll(names)
 
         for (d in domains) {
             val prev = previous[d.name]
@@ -57,8 +56,8 @@ class MetricsTracker(private val capacity: Int = 60) {
                 metrics[d.name] = if (!d.state.isActive) DomainMetrics(
                     cpuHistory = old.cpuHistory.push(0f),
                     memoryHistory = old.memoryHistory.push(0f),
-                    diskHistory = old.diskHistory.push(0f),
-                    netHistory = old.netHistory.push(0f),
+                    diskHistory = diskRates.graph(d.name, 0.0),
+                    netHistory = netRates.graph(d.name, 0.0),
                 ) else old
                 continue
             }
@@ -73,11 +72,6 @@ class MetricsTracker(private val capacity: Int = 60) {
             val wr = ((d.diskWriteBytes - prev.stats.diskWriteBytes).coerceAtLeast(0)) / dtSec
             val rx = ((d.netRxBytes - prev.stats.netRxBytes).coerceAtLeast(0)) / dtSec
             val tx = ((d.netTxBytes - prev.stats.netTxBytes).coerceAtLeast(0)) / dtSec
-            val newPeakDisk = maxOf(peakDisk[d.name] ?: 1.0, rd + wr, 1.0)
-            val newPeakNet = maxOf(peakNet[d.name] ?: 1.0, rx + tx, 1.0)
-            peakDisk[d.name] = newPeakDisk
-            peakNet[d.name] = newPeakNet
-
             metrics[d.name] = DomainMetrics(
                 cpuPercent = cpu,
                 memoryFraction = mem,
@@ -87,8 +81,8 @@ class MetricsTracker(private val capacity: Int = 60) {
                 netTxRate = tx,
                 cpuHistory = old.cpuHistory.push((cpu / 100).toFloat()),
                 memoryHistory = old.memoryHistory.push(mem.toFloat()),
-                diskHistory = old.diskHistory.push(((rd + wr) / newPeakDisk).toFloat()),
-                netHistory = old.netHistory.push(((rx + tx) / newPeakNet).toFloat()),
+                diskHistory = diskRates.graph(d.name, rd + wr),
+                netHistory = netRates.graph(d.name, rx + tx),
             )
             previous[d.name] = Sample(nowNs, d)
         }
